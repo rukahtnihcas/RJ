@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interior Studio</title>
+<meta name="claude:search" content="A home interior planner and 3D renderer. Upload a floor plan or sketch, set ceiling height and style, then describe what you want in plain words and it places furniture, finishes, lighting, appliances, doors and windows in a movable 3D model. Turn product photos into 3D assets, walk through the home, and record normal or 360-degree walkthrough videos. Black interface with golden yellow highlights, like a CAD or room-planner tool.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a designer's studio console — confident, quiet, precise.
+   IDEA: an architect's light table at night — the plan glows, gold marks the pen.
+   PICTURE: the live plan / 3D home fills the centre; everything else is a tool tray.
+   COLOUR and TYPE: black ground, white text, golden yellow for every active mark; Outfit + Inter.
+   LAYOUT: tool tray left, viewport centre, inspector right, the prompt bar along the bottom like a command line. */
+:root{color-scheme:dark;--bg:#0a0a0a;--p1:#121212;--p2:#1a1a1a;--p3:#242424;--line:#2c2c2c;--ink:#ffffff;--mut:#a8a8a8;--gold:#f2c230;--gold2:#ffd95a;--goldd:#3a2f0c;--bad:#ff6b5a}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;overflow:hidden}
+h1,h2,h3{font-family:Outfit,Inter,sans-serif;margin:0;font-weight:600}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:var(--p3);border:1px solid var(--line);border-radius:8px;padding:8px 12px;min-height:36px;cursor:pointer;transition:background .15s,border-color .15s}
+button:hover{border-color:var(--gold)}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--gold);outline-offset:1px}
+button.pri{background:var(--gold);color:#111;border-color:var(--gold);font-weight:600}button.pri:hover{background:var(--gold2)}
+button.on{background:var(--goldd);border-color:var(--gold);color:var(--gold2)}
+button:disabled{opacity:.45;cursor:default}
+input,select,textarea{background:#0e0e0e;border:1px solid var(--line);border-radius:8px;padding:7px 9px;min-height:36px;font-size:14px;width:100%}
+input[type=color]{padding:2px;height:36px;width:48px;flex:none}input[type=range]{padding:0;accent-color:var(--gold)}input[type=checkbox]{width:auto;min-height:0;accent-color:var(--gold)}
+label{display:block;color:var(--mut);font-size:12px;margin:8px 0 4px}
+.app{display:grid;grid-template-rows:52px minmax(0,1fr) auto;height:100%}
+header{display:flex;align-items:center;gap:10px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--p1)}
+.logo{display:flex;align-items:center;gap:9px;font-family:Outfit;font-size:19px;font-weight:700;white-space:nowrap}
+.logo i{width:22px;height:22px;border:2px solid var(--gold);border-radius:4px;position:relative}.logo i:after{content:"";position:absolute;inset:5px 9px 0 0;border:2px solid var(--gold);border-width:2px 2px 0 0}
+.tabs{display:flex;gap:4px;margin-left:12px}.tabs button{min-width:64px}
+.sp{flex:1}.hgrp{display:flex;gap:6px;align-items:center}
+.ai{font-size:12px;color:var(--mut);display:flex;align-items:center;gap:6px;white-space:nowrap}.ai b{width:8px;height:8px;border-radius:50%;background:#555}.ai.ok b{background:var(--gold)}
+.main{display:grid;grid-template-columns:300px minmax(0,1fr) 270px;min-height:0}
+aside{background:var(--p1);overflow:auto;border-right:1px solid var(--line)}
+aside.right{border-right:0;border-left:1px solid var(--line);padding:12px}
+details{border-bottom:1px solid var(--line)}summary{list-style:none;cursor:pointer;padding:12px 14px;display:flex;align-items:center;gap:10px;font-family:Outfit;font-size:15px;font-weight:600}
+summary::-webkit-details-marker{display:none}summary .n{width:22px;height:22px;border-radius:50%;border:1px solid var(--gold);color:var(--gold);font-size:12px;display:grid;place-items:center;flex:none}
+details[open] summary{color:var(--gold2)}.sec{padding:0 14px 14px}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.row>*{flex:1}.row>.fx{flex:none}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:6px}.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chips button{min-height:32px;padding:5px 10px;font-size:13px;border-radius:99px}
+.hint{color:var(--mut);font-size:12px;margin:6px 0 0}
+.lib{display:grid;grid-template-columns:1fr 1fr;gap:6px;max-height:300px;overflow:auto;margin-top:6px}
+.lib button{text-align:left;font-size:12.5px;min-height:34px;padding:6px 8px}
+.cats{display:flex;gap:4px;overflow-x:auto;padding-bottom:4px}.cats button{flex:none;font-size:12px;min-height:30px;padding:4px 9px;border-radius:99px}
+.view{position:relative;background:#050505;min-height:0;overflow:hidden}
+.view canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#plan{cursor:crosshair}
+.tools{position:absolute;left:10px;top:10px;display:flex;gap:4px;flex-wrap:wrap;z-index:3;max-width:calc(100% - 20px)}
+.tools button{background:rgba(18,18,18,.9);font-size:13px;min-height:34px}
+.tools button.on{background:var(--goldd)}
+.ovl{position:absolute;right:10px;top:10px;z-index:3;display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}.ovl button{background:rgba(18,18,18,.9);font-size:13px;min-height:34px}
+.status{position:absolute;left:10px;bottom:10px;z-index:3;font-size:12px;color:var(--mut);background:rgba(10,10,10,.8);padding:4px 8px;border-radius:6px;pointer-events:none;max-width:calc(100% - 20px)}
+.empty{position:absolute;inset:0;display:grid;place-items:center;z-index:2;pointer-events:none}
+.empty div{pointer-events:auto;max-width:420px;text-align:center;padding:24px;border:1px dashed #3a3a3a;border-radius:14px;background:rgba(10,10,10,.85)}
+.empty h2{font-size:26px;line-height:1.1;margin-bottom:8px}.empty p{color:var(--mut);margin:0 0 14px}
+.prompt{border-top:1px solid var(--line);background:var(--p1);padding:10px 12px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+.prompt textarea{min-height:44px;max-height:120px;resize:vertical;font-size:15px}
+.prompt .send{display:flex;gap:6px;align-items:stretch}.prompt .send button{min-width:90px}
+.ex{grid-column:1/-1;display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}.ex button{flex:none;font-size:12px;min-height:30px;padding:4px 10px;border-radius:99px;color:var(--mut)}
+.log{grid-column:1/-1;font-size:13px;color:#ddd;max-height:64px;overflow:auto}.log p{margin:2px 0}.log b{color:var(--gold)}
+.insp h3{font-size:16px;margin-bottom:4px}.insp .k{color:var(--mut);font-size:12px}
+.insp .acts{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:10px}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;place-items:center;z-index:20;padding:16px}
+.modal.show{display:grid}.modal>div{background:var(--p2);border:1px solid var(--line);border-radius:14px;padding:18px;max-width:520px;width:100%;max-height:90vh;overflow:auto}
+.modal h2{font-size:20px;margin-bottom:8px}.modal img{max-width:100%;max-height:240px;display:block;margin:8px auto;border-radius:8px;background:repeating-conic-gradient(#222 0 25%,#333 0 50%) 0 0/16px 16px}
+.bar{height:6px;background:#222;border-radius:3px;overflow:hidden;margin:10px 0}.bar i{display:block;height:100%;background:var(--gold);width:0}
+.toast{position:fixed;left:50%;bottom:120px;transform:translateX(-50%);background:var(--p3);border:1px solid var(--gold);padding:8px 14px;border-radius:8px;z-index:30;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+.toast.show{opacity:1}
+.rec{position:absolute;inset:auto 10px 10px auto;z-index:4;display:none;gap:8px;align-items:center;background:rgba(10,10,10,.9);border:1px solid var(--gold);padding:6px 10px;border-radius:8px}
+.rec.show{display:flex}.rec b{width:10px;height:10px;border-radius:50%;background:var(--bad);animation:bl 1s infinite}
+@keyframes bl{50%{opacity:.2}}@media (prefers-reduced-motion:reduce){.rec b{animation:none}}
+.mob{display:none}
+@media (max-width:980px){
+  body{overflow:auto}.app{height:auto;min-height:100%}
+  .main{grid-template-columns:1fr}.view{height:62vh;order:-1}aside{border:0;border-top:1px solid var(--line)}aside.right{order:0}
+  .tabs{margin-left:4px}.hgrp .wide{display:none}.ai span{display:none}
+  .prompt{position:sticky;bottom:0;z-index:5}
+}
+@media (max-width:600px){.logo span{display:none}.tabs button{min-width:0}.prompt{grid-template-columns:1fr}.prompt .send button{flex:1}}
+</style>
+</head>
+<body>
+<div class="app">
+<header>
+  <div class="logo"><i></i><span>Interior Studio</span></div>
+  <div class="tabs" role="tablist">
+    <button id="tPlan" class="on" title="2D floor plan">Plan</button>
+    <button id="t3d" title="3D dollhouse view">3D</button>
+    <button id="tWalk" title="First-person walk">Walk</button>
+  </div>
+  <div class="sp"></div>
+  <div class="ai" id="aiState" title="Claude reads plans and photos and understands free-form prompts. Without it, common commands still work."><b></b><span>Claude: connecting…</span></div>
+  <div class="hgrp">
+    <button id="undo" title="Undo (Ctrl+Z)">↶</button><button id="redo" title="Redo (Ctrl+Y)">↷</button>
+    <button id="newP" class="wide">New</button>
+  </div>
+</header>
+<div class="main">
+<aside>
+  <details open id="s1"><summary><span class="n">1</span>Floor plan</summary><div class="sec">
+    <div class="row"><button class="pri" id="upPlanBtn">Upload plan or sketch</button></div>
+    <input type="file" id="upPlan" accept="image/*" hidden>
+    <div class="row" style="margin-top:6px"><button id="readPlan" disabled>Read plan with Claude</button></div>
+    <p class="hint" id="planHint">Upload a drawing, photo of a sketch or a builder's plan. Claude reads rooms, doors and windows; you can then trace or fix anything by hand.</p>
+    <label>Or start from a template</label>
+    <div class="grid3"><button data-tpl="studio">Studio</button><button data-tpl="2bhk">2 BHK</button><button data-tpl="3bhk">3 BHK</button></div>
+    <label>Plan image</label>
+    <div class="row"><input type="range" id="imgOp" min="0" max="1" step=".05" value=".55" title="Plan image opacity"><button class="fx" id="calib" title="Click two points on the image, then enter the real distance">Set scale</button></div>
+    <div class="row" id="calibRow" hidden style="margin-top:6px"><input id="calibLen" type="number" step="0.01" min="0.1" placeholder="Distance in metres"><button class="fx pri" id="calibOk">Apply</button></div>
+  </div></details>
+  <details open id="s2"><summary><span class="n">2</span>Height &amp; taste</summary><div class="sec">
+    <div class="grid2"><div><label for="ceil">Ceiling height (m)</label><input id="ceil" type="number" min="2.2" max="6" step="0.05" value="2.85"></div>
+    <div><label>&nbsp;</label><div class="k hint" id="ceilFt" style="margin-top:9px">9′ 4″</div></div></div>
+    <label>Style</label><div class="chips" id="styles"></div>
+    <label for="taste">Your taste, in your words</label>
+    <textarea id="taste" rows="2" placeholder="e.g. warm, earthy, lots of wood, no glossy surfaces, a reading nook, kid-friendly"></textarea>
+    <button class="pri" id="designAll" style="width:100%;margin-top:8px">Design my home</button>
+    <p class="hint">Furnishes every room for its type, applies finishes, lighting, curtains and appliances. Then refine with prompts.</p>
+  </div></details>
+  <details id="s3"><summary><span class="n">3</span>Library &amp; your own assets</summary><div class="sec">
+    <div class="cats" id="cats"></div>
+    <div class="lib" id="lib"></div>
+    <label>Make a 3D asset from a photo</label>
+    <div class="grid2"><button id="photoBtn">From photo</button><button id="glbBtn">Import .glb</button></div>
+    <input type="file" id="photoIn" accept="image/*" hidden><input type="file" id="glbIn" accept=".glb,.gltf" hidden>
+    <div id="myAssets" class="lib" style="max-height:150px"></div>
+  </div></details>
+  <details id="s4"><summary><span class="n">4</span>Lighting &amp; render</summary><div class="sec">
+    <label>Time of day <span id="todV"></span></label><input type="range" id="tod" min="0" max="24" step="0.25" value="16">
+    <label>Light colour <span id="kV"></span></label><input type="range" id="warm" min="2200" max="6000" step="100" value="3000">
+    <label>Artificial light level</label><input type="range" id="lint" min="0" max="2" step="0.05" value="1">
+    <div class="row" style="margin-top:8px"><label style="margin:0;display:flex;gap:6px;align-items:center;color:#fff"><input type="checkbox" id="lightsOn"> Lights on in daytime</label></div>
+    <label>Quality</label><div class="grid3"><button data-q="draft">Draft</button><button data-q="high" class="on">High</button><button data-q="ultra">Ultra</button></div>
+    <div class="grid2" style="margin-top:8px"><button id="shot">HD still</button><button id="pano">360° still</button></div>
+  </div></details>
+  <details id="s5"><summary><span class="n">5</span>Walkthrough video</summary><div class="sec">
+    <div class="grid2"><div><label>Resolution</label><select id="vres"><option value="1280x720">720p</option><option value="1920x1080" selected>1080p</option><option value="3840x2160">4K</option></select></div>
+    <div><label>Pace</label><select id="vpace"><option value="0.6">Slow</option><option value="0.9" selected>Normal</option><option value="1.3">Brisk</option></select></div></div>
+    <label style="display:flex;gap:6px;align-items:center;color:#fff"><input type="checkbox" id="vspin" checked> Turn 360° inside each room</label>
+    <div class="grid2" style="margin-top:8px"><button id="preview">Preview path</button><button class="pri" id="recNormal">Record video</button></div>
+    <button id="rec360" style="width:100%;margin-top:6px">Record 360° VR video</button>
+    <p class="hint">Videos record in real time from this browser. 360° videos are equirectangular (2:1); some players need 360 metadata added before they show them as VR.</p>
+  </div></details>
+  <details id="s6"><summary><span class="n">6</span>Save &amp; export</summary><div class="sec">
+    <div class="grid2"><button id="saveP">Save project</button><button id="openP">Open project</button></div>
+    <input type="file" id="openIn" accept=".json" hidden>
+    <div class="grid2" style="margin-top:6px"><button id="boq">Quantities (CSV)</button><button id="glbOut">3D model (.glb)</button></div>
+    <p class="hint">Quantities list floor and paint areas per room and every item with its size, ready for a quote.</p>
+  </div></details>
+</aside>
+<div class="view" id="view">
+  <canvas id="gl"></canvas>
+  <canvas id="plan"></canvas>
+  <div class="tools" id="planTools">
+    <button data-tool="select" class="on" title="Select and move (V)">Select</button>
+    <button data-tool="room" title="Drag to draw a room (R)">Room</button>
+    <button data-tool="door" title="Click a wall to add a door (D)">Door</button>
+    <button data-tool="window" title="Click a wall to add a window (W)">Window</button>
+    <button data-tool="slider" title="Click a wall to add a sliding glass door">Slider</button>
+    <button data-tool="opening" title="Click a wall to add an open archway">Arch</button>
+    <button id="fit" title="Fit plan to screen">Fit</button>
+  </div>
+  <div class="ovl" id="ovl3d" hidden>
+    <button id="cutaway" title="Lower the walls to see inside">Cutaway</button>
+    <button id="topView">Top</button>
+    <button id="fit3">Fit</button>
+  </div>
+  <div class="status" id="status">Scroll to zoom · drag empty space to pan</div>
+  <div class="empty" id="empty"><div>
+    <h2>Start with your floor plan</h2>
+    <p>Upload a plan or a hand sketch, or open a template. Then tell the designer what you want.</p>
+    <div class="row"><button class="pri" id="emptyUp">Upload plan</button><button data-tpl="2bhk">2 BHK template</button></div>
+  </div></div>
+  <div class="rec" id="recBox"><b></b><span id="recT">Recording…</span><button id="recStop">Stop</button></div>
+</div>
+<aside class="right"><div class="insp" id="insp"></div></aside>
+</div>
+<form class="prompt" id="pform">
+  <textarea id="ptext" rows="1" placeholder="Tell the designer… e.g. “Make the living room Japandi with a walnut floor, an L-sofa facing the TV and warm pendant lights over the dining table”"></textarea>
+  <div class="send"><button class="pri" type="submit" id="psend">Design</button></div>
+  <div class="ex" id="examples"></div>
+  <div class="log" id="log"></div>
+</form>
+</div>
+
+<div class="modal" id="modal"><div id="mbody"></div></div>
+<div class="toast" id="toast"></div>
+
+<script src="lib/three.min.js"></script>
+<script src="lib/OrbitControls.js"></script>
+<script src="lib/GLTFLoader.js"></script>
+<script src="lib/GLTFExporter.js"></script>
+<script src="lib/RoomEnvironment.js"></script>
+<script src="lib/fflate.min.js"></script>
+<script src="js/catalog.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
