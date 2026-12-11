@@ -259,6 +259,41 @@ class ShowEngine(private val app: Context) {
         }
     }
 
+    private suspend fun applyVoiceSettings(s: AppSettings) {
+        voices.engine = s.voiceEngine
+        voices.elevenLabsKey = s.elevenLabsKey
+        voices.hostVoiceId = s.hostVoiceId
+        voices.cohostVoiceId = s.cohostVoiceId
+        voices.isOnline = ::isOnline
+        voices.configure(s.accent.localeTag, s.persona.style.speechRate, s.persona.style.pitch, s.deepVoice)
+        voices.kokoroHost = runCatching { KokoroVoice.valueOf(s.kokoroHost) }.getOrDefault(KokoroVoice.GEORGE)
+        voices.kokoroCohost = runCatching { KokoroVoice.valueOf(s.kokoroCohost) }.getOrDefault(KokoroVoice.EMMA)
+        voices.kokoroSpeed = (s.persona.style.speechRate * if (s.deepVoice) 0.95f else 1f).coerceIn(0.8f, 1.2f)
+        voices.musicPlaying = { music.isPlaying() }
+        voices.resumeMusic = { music.resume() }
+        com.rj.app.voice.speechAttributes = when (s.voiceChannel) {
+            com.rj.app.data.VoiceChannel.NAVIGATION -> com.rj.app.voice.navigationAttributes
+            com.rj.app.data.VoiceChannel.MEDIA -> com.rj.app.voice.mediaAttributes
+        }
+    }
+
+    /** Settings → Test voice: speak one line with the current settings and say which voice was used. */
+    suspend fun testVoice(): String {
+        val s = settingsStore.load()
+        applyVoiceSettings(s)
+        if (s.voiceEngine == VoiceEngine.KOKORO && !voices.kokoro.installed) {
+            downloadKokoro()
+            voices.say("The natural voice is still downloading. This is the phone voice for now.", duck = true)
+            return "Natural voice not ready yet (${kokoroStatus()}). You should have heard the phone voice."
+        }
+        val started = System.currentTimeMillis()
+        voices.say("Hello ${s.profile.name.ifBlank { "there" }}, this is ${s.persona.carName}. Testing, one, two, three.", duck = true)
+        val secs = (System.currentTimeMillis() - started) / 1000.0
+        return "Spoke with: ${voices.lastVoiceUsed.ifBlank { "?" }} (${"%.1f".format(secs)} s, through ${s.voiceChannel.label.substringBefore(':')})." +
+            (voices.lastError?.let { " Problem: $it" } ?: "") +
+            " Didn't hear it? Check the media volume, then try the other \"Speak through\" option."
+    }
+
     @Volatile private var kokoroInstalling = false
     @Volatile private var kokoroError: String? = null
 
@@ -310,17 +345,7 @@ class ShowEngine(private val app: Context) {
             drive.destination = destination
             drive.start()
         }
-        voices.engine = s.voiceEngine
-        voices.elevenLabsKey = s.elevenLabsKey
-        voices.hostVoiceId = s.hostVoiceId
-        voices.cohostVoiceId = s.cohostVoiceId
-        voices.isOnline = ::isOnline
-        voices.configure(s.accent.localeTag, s.persona.style.speechRate, s.persona.style.pitch, s.deepVoice)
-        voices.kokoroHost = runCatching { KokoroVoice.valueOf(s.kokoroHost) }.getOrDefault(KokoroVoice.GEORGE)
-        voices.kokoroCohost = runCatching { KokoroVoice.valueOf(s.kokoroCohost) }.getOrDefault(KokoroVoice.EMMA)
-        voices.kokoroSpeed = (s.persona.style.speechRate * if (s.deepVoice) 0.95f else 1f).coerceIn(0.8f, 1.2f)
-        voices.musicPlaying = { music.isPlaying() }
-        voices.resumeMusic = { music.resume() }
+        applyVoiceSettings(s)
         if (s.voiceEngine == VoiceEngine.KOKORO) {
             if (voices.kokoro.installed) voices.warmUp()
             else if (online) {

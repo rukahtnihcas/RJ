@@ -103,6 +103,9 @@ class KokoroEngine(private val context: Context) {
                     model = File(modelDir, "model.int8.onnx").absolutePath,
                     voices = File(modelDir, "voices.bin").absolutePath,
                     tokens = File(modelDir, "tokens.txt").absolutePath,
+                    // This model is designed to be driven by its own pronunciation dictionaries
+                    // (British first, American as a fallback for words the British one lacks).
+                    lexicon = listOf("lexicon-gb-en.txt", "lexicon-us-en.txt").joinToString(",") { File(modelDir, it).absolutePath },
                 ),
                 numThreads = 4,
                 provider = "cpu",
@@ -113,44 +116,77 @@ class KokoroEngine(private val context: Context) {
 
     fun warmUp() { load() }
 
-    /** Render text to 24 kHz float PCM. Blocking; one at a time. */
+    /**
+     * Render text to 24 kHz float PCM. Blocking; one at a time. Uses the model's dictionary first; if that
+     * yields silence, tries the phonemizer; if both fail, throws so the caller falls back to another voice
+     * rather than "speaking" in silence.
+     */
     @Synchronized
     fun synthesize(text: String, voice: KokoroVoice, speed: Float): Pcm {
         val engine = load()
-        val phonemes = piperPhonemizeText(text, voice.espeakVoice) ?: error("Couldn't phonemize the text")
-        val sentences = try { Array(phonemes.numSentences) { phonemes.getPhonemes(it) } } finally { phonemes.close() }
-        val audio = engine.generateWithConfig(text, GenerationConfig(sid = voice.sid, speed = speed, phonemeCodepoints = sentences))
-        return Pcm(audio.samples, audio.sampleRate)
+        val viaLexicon = runCatching {
+            engine.generateWithConfig(text, GenerationConfig(sid = voice.sid, speed = speed)).let { Pcm(it.samples, it.sampleRate) }
+        }.getOrNull()
+        if (viaLexicon != null && audible(viaLexicon, text)) return viaLexicon
+        val viaPhonemizer = runCatching {
+            val phonemes = piperPhonemizeText(text, voice.espeakVoice) ?: error("Couldn't phonemize the text")
+            val sentences = try { Array(phonemes.numSentences) { phonemes.getPhonemes(it) } } finally { phonemes.close() }
+            engine.generateWithConfig(text, GenerationConfig(sid = voice.sid, speed = speed, phonemeCodepoints = sentences))
+                .let { Pcm(it.samples, it.sampleRate) }
+        }.getOrNull()
+        if (viaPhonemizer != null && audible(viaPhonemizer, text)) return viaPhonemizer
+        error("The natural voice produced no sound for this line")
     }
 
     @Synchronized
     fun release() { tts?.release(); tts = null }
+
+    /** Long enough for the text, and actually contains sound (not a block of near-silence). */
+    private fun audible(pcm: Pcm, text: String): Boolean {
+        if (pcm.sampleRate <= 0) return false
+        val seconds = pcm.samples.size.toDouble() / pcm.sampleRate
+        val minSeconds = maxOf(0.25, text.count { it.isLetterOrDigit() } * 0.025)
+        val peak = pcm.samples.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
+        return seconds >= minSeconds && peak >= 0.02f
+    }
 
     class Pcm(val samples: FloatArray, val sampleRate: Int)
 
     companion object {
         const val MODEL_NAME = "kokoro-int8-multi-lang-v1_0"
         const val MODEL_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$MODEL_NAME.tar.bz2"
-        val REQUIRED = setOf("model.int8.onnx", "voices.bin", "tokens.txt")
+        val REQUIRED = setOf("model.int8.onnx", "voices.bin", "tokens.txt", "lexicon-gb-en.txt", "lexicon-us-en.txt")
 
-        /** Play PCM through the given audio attributes; suspends until it has finished. */
+        /**
+         * Play PCM through the given audio attributes; suspends until it has finished. Streams in chunks
+         * (no size limits) and fails loudly if the audio system rejects the data, so the caller can fall
+         * back to another voice instead of playing silence.
+         */
         suspend fun play(pcm: Pcm, attributes: android.media.AudioAttributes, volume: Float = 1f) = withContext(Dispatchers.IO) {
-            if (pcm.samples.isEmpty()) return@withContext
+            if (pcm.samples.isEmpty()) error("no audio to play")
+            val format = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                .setSampleRate(pcm.sampleRate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
+            val minBuf = AudioTrack.getMinBufferSize(pcm.sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
             val track = AudioTrack.Builder()
                 .setAudioAttributes(attributes)
-                .setAudioFormat(
-                    AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                        .setSampleRate(pcm.sampleRate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
-                )
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .setBufferSizeInBytes(pcm.samples.size * 4)
+                .setAudioFormat(format)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(maxOf(minBuf, pcm.sampleRate * 4 / 2) * 2)
                 .build()
+            check(track.state == AudioTrack.STATE_INITIALIZED) { "audio output unavailable" }
             try {
-                track.write(pcm.samples, 0, pcm.samples.size, AudioTrack.WRITE_BLOCKING)
                 track.setVolume(volume)
                 track.play()
-                val endMs = System.currentTimeMillis() + pcm.samples.size * 1000L / pcm.sampleRate + 1_500
-                while (isActive && track.playbackHeadPosition < pcm.samples.size && System.currentTimeMillis() < endMs) delay(40)
+                var offset = 0
+                val chunk = pcm.sampleRate / 4
+                while (isActive && offset < pcm.samples.size) {
+                    val n = track.write(pcm.samples, offset, minOf(chunk, pcm.samples.size - offset), AudioTrack.WRITE_BLOCKING)
+                    check(n >= 0) { "audio write failed ($n)" }
+                    offset += n
+                }
+                // Let the tail of the buffer finish playing.
+                val endMs = System.currentTimeMillis() + 2_000
+                while (isActive && track.playbackHeadPosition < pcm.samples.size && System.currentTimeMillis() < endMs) delay(30)
             } finally {
                 runCatching { track.stop() }
                 track.release()

@@ -28,6 +28,12 @@ enum class VoiceEngine(val label: String) {
     ELEVENLABS("ElevenLabs (paid)"),
 }
 
+/** How the RJ's voice reaches the speakers. */
+enum class VoiceChannel(val label: String) {
+    NAVIGATION("Like satnav: music fades under the RJ"),
+    MEDIA("Like media: most compatible"),
+}
+
 /** A free cloud AI provider as configured by the driver. */
 data class FreeProviderSetting(val provider: com.rj.core.FreeProvider, val enabled: Boolean) {
     /** Usable: switched on, and either key-less or has a key. */
@@ -99,6 +105,7 @@ data class AppSettings(
 
     // --- Natural voice (Kokoro) ---
     val kokoroHost: String = "GEORGE",
+    val voiceChannel: VoiceChannel = VoiceChannel.NAVIGATION,
     val kokoroCohost: String = "EMMA",
 
     // --- Free cloud AI (used when there's no Claude key, or Claude fails) ---
@@ -199,6 +206,7 @@ class SettingsStore(context: Context) {
             preferOnDevice = getBoolean("preferOnDevice", d.preferOnDevice),
             gemmaModelUrl = getString("gemmaModelUrl", d.gemmaModelUrl)!!.ifBlank { d.gemmaModelUrl },
             kokoroHost = getString("kokoroHost", d.kokoroHost)!!,
+            voiceChannel = enumOf("voiceChannel", d.voiceChannel),
             kokoroCohost = getString("kokoroCohost", d.kokoroCohost)!!,
             freeProviders = loadProviders(d.freeProviders),
             newsCountry = getString("newsCountry", d.newsCountry)!!.ifBlank { d.newsCountry },
@@ -247,6 +255,7 @@ class SettingsStore(context: Context) {
             .putBoolean("preferOnDevice", s.preferOnDevice)
             .putString("gemmaModelUrl", s.gemmaModelUrl.trim())
             .putString("kokoroHost", s.kokoroHost)
+            .putString("voiceChannel", s.voiceChannel.name)
             .putString("kokoroCohost", s.kokoroCohost)
             .putString("freeProviders", org.json.JSONArray(s.freeProviders.map { p ->
                 org.json.JSONObject().put("name", p.provider.name).put("baseUrl", p.provider.baseUrl.trim())

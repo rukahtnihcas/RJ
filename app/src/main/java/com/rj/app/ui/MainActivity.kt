@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
                 var nanoStatus by remember { mutableStateOf<String?>(null) }
                 var gemmaStatus by remember { mutableStateOf(engine.localAi.gemmaStatus()) }
                 var kokoroStatus by remember { mutableStateOf(engine.kokoroStatus()) }
+                var voiceTest by remember { mutableStateOf<String?>(null) }
 
                 val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
                     // Start regardless: every context source degrades gracefully if its permission is denied.
@@ -124,6 +125,12 @@ class MainActivity : ComponentActivity() {
                             onDeleteGemma = { engine.localAi.deleteGemma(); gemmaStatus = engine.localAi.gemmaStatus() },
                             kokoroStatus = kokoroStatus,
                             onDownloadKokoro = { engine.downloadKokoro(); kokoroStatus = engine.kokoroStatus() },
+                            voiceTest = voiceTest,
+                            onTestVoice = {
+                                store.save(settings)
+                                voiceTest = "Speaking…"
+                                scope.launch { voiceTest = engine.testVoice() }
+                            },
                         ),
                         onClearMemories = { MemoryStore(this).clear() },
                     )

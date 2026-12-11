@@ -20,6 +20,7 @@ import com.rj.app.data.VoiceEngine
 import com.rj.core.Speaker
 import com.rj.core.SpokenLine
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -44,10 +45,19 @@ import kotlin.coroutines.resume
  * (Spotify, YouTube Music...) reliably fade down under navigation prompts instead of pausing, which is
  * exactly the radio "talk over the music bed" effect.
  */
-internal val speechAttributes: AudioAttributes = AudioAttributes.Builder()
+internal val navigationAttributes: AudioAttributes = AudioAttributes.Builder()
     .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
     .build()
+
+/** Plain media audio: the most compatible route on every phone and car, if satnav audio misbehaves. */
+internal val mediaAttributes: AudioAttributes = AudioAttributes.Builder()
+    .setUsage(AudioAttributes.USAGE_MEDIA)
+    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+    .build()
+
+/** The channel all of the RJ's voices currently speak on (switchable in Settings). */
+@Volatile internal var speechAttributes: AudioAttributes = navigationAttributes
 
 /**
  * The RJ's voices. Uses ElevenLabs when configured and online (natural, expressive, two distinct
@@ -59,6 +69,7 @@ class VoiceDesk(context: Context) {
     private val device = DeviceVoice(context)
     private val cloud = ElevenLabsVoice(context)
     val kokoro = KokoroEngine(context)
+    private val renderScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
     var kokoroHost = KokoroVoice.GEORGE
     var kokoroCohost = KokoroVoice.EMMA
@@ -79,6 +90,9 @@ class VoiceDesk(context: Context) {
     var isOnline: () -> Boolean = { true }
     /** Set when the cloud voice fails, so the UI can say why it fell back. */
     var lastError: String? = null
+    /** Which voice actually spoke the last line (for Settings → Test voice). */
+    var lastVoiceUsed: String = ""
+        private set
         private set
 
     private val useCloud get() = engine == VoiceEngine.ELEVENLABS && elevenLabsKey.isNotBlank() && isOnline()
@@ -162,13 +176,14 @@ class VoiceDesk(context: Context) {
     private suspend fun speakWithBestVoice(text: String, speaker: Speaker) {
         if (useKokoro) {
             val ok = runCatching {
-                val pcm = withContext(Dispatchers.IO) { renderKokoro(text, speaker) }
+                val job = renderScope.async { renderKokoro(text, speaker) }
+                val pcm = withTimeoutOrNull(20_000) { job.await() } ?: error("too slow on this phone")
                 KokoroEngine.play(pcm, speechAttributes)
             }.onFailure { e ->
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 lastError = "Natural voice problem (${e.message}), using the phone's voice."
             }.isSuccess
-            if (ok) { lastError = null; return }
+            if (ok) { lastError = null; lastVoiceUsed = "Natural voice (Kokoro, ${kokoroVoice(speaker).label})"; return }
         }
         if (useCloud) {
             val ok = runCatching {
@@ -178,9 +193,10 @@ class VoiceDesk(context: Context) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 lastError = "ElevenLabs unavailable (${e.message}), using another voice."
             }.isSuccess
-            if (ok) { lastError = null; return }
+            if (ok) { lastError = null; lastVoiceUsed = "ElevenLabs"; return }
         }
         device.speak(text, speaker)
+        lastVoiceUsed = "Phone voice"
     }
 
     private fun voiceFor(s: Speaker) = if (s == Speaker.COHOST) cohostVoiceId else hostVoiceId
@@ -249,6 +265,7 @@ private class DeviceVoice(context: Context) {
             cohostVoice != null -> 1f
             else -> basePitch * 1.15f
         })
+        tts.setAudioAttributes(speechAttributes)
         val id = UUID.randomUUID().toString()
         val done = CompletableDeferred<Unit>()
         synchronized(pending) { pending[id] = done }

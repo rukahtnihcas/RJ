@@ -43,6 +43,7 @@ import com.rj.app.data.MusicSource
 import com.rj.app.data.OnDeviceAi
 import com.rj.app.data.VoiceAccent
 import com.rj.app.data.VoiceEngine
+import com.rj.app.data.VoiceChannel
 import com.rj.app.voice.KokoroVoice
 import androidx.compose.material3.Switch
 import com.rj.core.Persona
@@ -106,6 +107,10 @@ fun SettingsScreen(
         Text("Accent", style = MaterialTheme.typography.bodyMedium)
         Chips(VoiceAccent.entries, settings.accent, { it.label }) { onChange(settings.copy(accent = it)) }
         Toggle("Deep voice", settings.deepVoice) { onChange(settings.copy(deepVoice = it)) }
+        Text("Speak through", style = MaterialTheme.typography.bodyMedium)
+        Chips(VoiceChannel.entries, settings.voiceChannel, { it.label }) { onChange(settings.copy(voiceChannel = it)) }
+        OutlinedButton(onClick = connections.onTestVoice) { Text("Test voice") }
+        connections.voiceTest?.let { Hint(it) }
         if (settings.voiceEngine == VoiceEngine.KOKORO) {
             Hint("Kokoro: a natural neural voice that runs on the phone. Free, unlimited, works offline. ${connections.kokoroStatus}.")
             if (!connections.kokoroStatus.startsWith("Ready") && !connections.kokoroStatus.startsWith("Downloading")) {
@@ -317,6 +322,8 @@ data class ConnectionsUi(
     val onDeleteGemma: () -> Unit,
     val kokoroStatus: String,
     val onDownloadKokoro: () -> Unit,
+    val voiceTest: String?,
+    val onTestVoice: () -> Unit,
 )
 
 @Composable
