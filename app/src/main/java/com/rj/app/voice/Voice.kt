@@ -90,9 +90,9 @@ class VoiceDesk(context: Context) {
     var isOnline: () -> Boolean = { true }
     /** Set when the cloud voice fails, so the UI can say why it fell back. */
     var lastError: String? = null
+        private set
     /** Which voice actually spoke the last line (for Settings → Test voice). */
     var lastVoiceUsed: String = ""
-        private set
         private set
 
     private val useCloud get() = engine == VoiceEngine.ELEVENLABS && elevenLabsKey.isNotBlank() && isOnline()
