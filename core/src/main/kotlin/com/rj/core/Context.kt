@@ -42,7 +42,14 @@ data class WeatherSnapshot(
 
 enum class NewsScope(val label: String) { LOCAL("Local"), NATIONAL("National"), WORLD("World"), TOPIC("Your interests") }
 
-data class NewsItem(val title: String, val source: String?, val topic: String? = null, val scope: NewsScope = NewsScope.TOPIC)
+data class NewsItem(
+    val title: String,
+    val source: String?,
+    val topic: String? = null,
+    val scope: NewsScope = NewsScope.TOPIC,
+    /** Plain-text snippet from the feed (related coverage), when available. */
+    val summary: String? = null,
+)
 
 data class NowPlaying(val artist: String?, val title: String?, val app: String?)
 
@@ -82,6 +89,8 @@ data class ShowContext(
     val destinationWeather: WeatherSnapshot? = null,
     /** Usual duration of this trip, learned from past drives. */
     val usualTripMinutes: Int? = null,
+    /** How the car is being driven (phone accelerometer + GPS). */
+    val driving: DrivingStyle? = null,
 ) {
     fun nextEvent(): CalendarEvent? =
         events.filter { !it.allDay && it.end.isAfter(now) }.minByOrNull { it.start }
@@ -171,6 +180,7 @@ data class ShowContext(
         }
         health?.render(now)?.let { appendLine("Wellbeing (Samsung Health / watch): $it") }
         vehicle?.render()?.let { appendLine("Car status: $it") }
+        driving?.let { appendLine("Driving style this trip: ${it.render()}") }
 
         nowPlaying?.let { np ->
             if (np.title != null) appendLine("Currently playing: ${np.title}${np.artist?.let { " by $it" } ?: ""}")

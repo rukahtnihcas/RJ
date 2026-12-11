@@ -105,6 +105,11 @@ object PromptBuilder {
         appendLine(instructions(cue))
         cue.notes.forEach { appendLine("Note: $it") }
         cue.userSaid?.let { appendLine("Driver just said: \"$it\"") }
+        cue.material?.let {
+            appendLine()
+            appendLine("[MATERIAL] (real, current source material: build on this, don't invent beyond it)")
+            appendLine(it.take(6_000))
+        }
     }.trim()
 
     private fun instructions(cue: Cue): String = when (cue.type) {
@@ -123,9 +128,20 @@ object PromptBuilder {
             "driving: tie it to where they are, today's news, music, or their interests, and mix it up across the " +
             "round. \"speech\" is a short lead-in (announce the round on question 1). Give right/wrong reactions in " +
             "your voice and a fact. song=null, listen=false (the app listens and judges)."
-        CueType.TRIVIA -> "Local trivia: share one or two surprising, true, little-known things about exactly where " +
-            "they are (search if needed: history, a famous person from here, a quirky landmark, food it's known " +
-            "for). Make it a story, not a list. Then a song."
+        CueType.TRIVIA -> "Local trivia: tell a surprising, true story about where they are. If MATERIAL is given, " +
+            "build it from that (it's fresh and never used before); otherwise search. Never repeat anything listed " +
+            "as already covered. Make it a story, not a list. Then a song."
+        CueType.FACT -> "Something interesting: tell the fresh fact in MATERIAL (or find a genuinely surprising, " +
+            "true one) as a short story with a hook and why it matters. Never repeat anything already covered. Then a song."
+        CueType.HEADLINES -> "One line to introduce the news bulletin (the app reads the headlines itself). song=null."
+        CueType.DEEP_DIVE -> "Deep dive (see notes for the topic and which part this is; the whole dive is about ten " +
+            "minutes in five parts). Write this part as a two-voice conversation in \"lines\": about 280-320 words, " +
+            "alternating host and cohost, with real facts from MATERIAL and your web search, context, numbers, " +
+            "different viewpoints and a little warmth and wit. Part 1 opens the deep dive and says what it's about; " +
+            "later parts continue seamlessly without re-introducing; the last part wraps up and asks the driver a " +
+            "question (listen=true). speech=\"\" except a short intro on part 1. song=null."
+        CueType.DRIVING -> "A light word about the driving (see notes): for a sharp stop or quick corner, a gentle, " +
+            "non-preachy nudge with humour; for a long smooth stretch, warm praise. Never lecture. Then a song."
         CueType.JOKE -> "Tell one genuinely funny, clean, clever joke or witty observation that fits the moment, " +
             "then a song."
         CueType.AGENDA_NUDGE -> "Something on their calendar is coming up. Give a friendly heads-up, maybe help them " +

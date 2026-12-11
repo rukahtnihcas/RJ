@@ -7,7 +7,11 @@ import java.time.ZonedDateTime
 enum class CueType {
     OPENER,        // start of the drive
     LINK,          // between songs: back-announce + next pick
-    NEWS_BREAK,    // a couple of topical stories, with web search
+    NEWS_BREAK,    // a couple of topical stories, with web search (on request)
+    HEADLINES,     // bulletin: world, national (India) and local top-10 headlines
+    DEEP_DIVE,     // ~10-minute, two-voice deep dive on a headline topic not covered before
+    FACT,          // a fresh, true "did you know" (on this day, etc.)
+    DRIVING,       // a light word on how the driving is going (smooth streak, sharp stop...)
     PODCAST,       // two-host discussion of a topical issue
     QUIZ,          // one voice-quiz question (the engine runs a round of several)
     TRIVIA,        // something fun and true about where we are right now
@@ -25,7 +29,13 @@ enum class CueType {
     SIGN_OFF,      // drive is ending
 }
 
-data class Cue(val type: CueType, val notes: List<String> = emptyList(), val userSaid: String? = null)
+data class Cue(
+    val type: CueType,
+    val notes: List<String> = emptyList(),
+    val userSaid: String? = null,
+    /** Real source material to build the segment from (article text, headlines...). */
+    val material: String? = null,
+)
 
 /**
  * Pure, testable rotation logic: decides what the next segment should be about so the show has rhythm
@@ -33,18 +43,26 @@ data class Cue(val type: CueType, val notes: List<String> = emptyList(), val use
  */
 class ShowPlanner(
     private val agendaLookahead: Duration = Duration.ofMinutes(90),
+    /** How often the headline bulletin comes round. */
+    private val headlinesEvery: Duration = Duration.ofMinutes(30),
+    private val headlinesFirstAfter: Duration = Duration.ofMinutes(3),
+    /** The ~10-minute deep dive: first one after the first bulletin, then this often. */
+    private val deepDiveEvery: Duration = Duration.ofMinutes(60),
+    private val deepDiveFirstAfter: Duration = Duration.ofMinutes(12),
 ) {
-    /** A rotating feature: how often it recurs and when it first becomes due. */
-    private data class Feature(val type: CueType, val every: Duration, val firstAfter: Duration, val onlineOnly: Boolean = false)
+    /** "Something interesting" between every other song, least recently used first, with minimum gaps. */
+    private data class Feature(val type: CueType, val minGap: Duration)
 
     private val features = listOf(
-        Feature(CueType.NEWS_BREAK, Duration.ofMinutes(18), Duration.ofMinutes(10), onlineOnly = true),
-        Feature(CueType.TRIVIA, Duration.ofMinutes(20), Duration.ofMinutes(14)),
-        Feature(CueType.QUIZ, Duration.ofMinutes(24), Duration.ofMinutes(18)),
-        Feature(CueType.PODCAST, Duration.ofMinutes(30), Duration.ofMinutes(25)),
-        Feature(CueType.CHECK_IN, Duration.ofMinutes(28), Duration.ofMinutes(32)),
-        Feature(CueType.JOKE, Duration.ofMinutes(35), Duration.ofMinutes(40)),
+        Feature(CueType.TRIVIA, Duration.ofMinutes(6)),
+        Feature(CueType.FACT, Duration.ofMinutes(6)),
+        Feature(CueType.QUIZ, Duration.ofMinutes(15)),
+        Feature(CueType.PODCAST, Duration.ofMinutes(25)),
+        Feature(CueType.JOKE, Duration.ofMinutes(15)),
+        Feature(CueType.CHECK_IN, Duration.ofMinutes(25)),
     )
+    private var lastDriving: ZonedDateTime? = null
+    private val drivingAnnounced = mutableSetOf<Long>()
 
     private var startedAt: ZonedDateTime? = null
     private val lastRun = mutableMapOf<CueType, ZonedDateTime>()
@@ -66,6 +84,7 @@ class ShowPlanner(
         startedAt = null; lastRun.clear(); lastTraffic = null; lastWeatherDesc = null; lastRainAlert = null
         lastLocality = null; nudgedEvents.clear(); segmentsSinceTalkBreak = 0
         lateWarned.clear(); vehicleAnnounced.clear(); inboxAnnounced.clear(); lastInbox = null; lastBreak = null; lastWellbeing = null
+        lastDriving = null; drivingAnnounced.clear()
     }
 
     /** The driver asked for a feature directly: count it as run so the rotation doesn't repeat it soon. */
@@ -177,22 +196,43 @@ class ShowPlanner(
             return inbox(newInbox, now)
         }
 
-        // 4. Rotating features, at most one talk-heavy break every couple of songs. Most overdue wins.
-        if (segmentsSinceTalkBreak >= 2) {
-            val due = features
-                .filter { ctx.online || !it.onlineOnly }
-                .map { f ->
-                    val last = lastRun[f.type]
-                    val overdue = if (last == null) Duration.between(start.plus(f.firstAfter), now).toMillis().toDouble() / f.every.toMillis() + 1
-                    else Duration.between(last, now).toMillis().toDouble() / f.every.toMillis()
-                    f to overdue
-                }
-                .filter { it.second >= 1.0 }
-                .maxByOrNull { it.second }
-            if (due != null) {
-                lastRun[due.first.type] = now
-                val notes = if (due.first.type == CueType.TRIVIA && locality != null) listOf("we're in $locality") else emptyList()
-                return talk(Cue(due.first.type, notes))
+        // 4. A word on the driving: a notable moment (once in a while), or praise for a long smooth stretch.
+        ctx.driving?.let { d ->
+            val sinceLast = lastDriving?.let { Duration.between(it, now) } ?: Duration.ofDays(1)
+            val fresh = d.recent.filter { it.atMs !in drivingAnnounced }
+            if (fresh.isNotEmpty() && sinceLast >= Duration.ofMinutes(10)) {
+                fresh.forEach { drivingAnnounced += it.atMs }
+                lastDriving = now
+                return talk(Cue(CueType.DRIVING, listOf("just now: " + fresh.joinToString(", ") { it.kind.spoken }, "overall: ${d.render()}")))
+            }
+            if (d.smoothMinutes >= 25 && sinceLast >= Duration.ofMinutes(40) && Duration.between(start, now) >= Duration.ofMinutes(25)) {
+                lastDriving = now
+                return talk(Cue(CueType.DRIVING, listOf("praise: silky smooth for ${d.smoothMinutes} minutes", "overall: ${d.render()}")))
+            }
+        }
+
+        // 5. Every other song: something. News first when it's due, then the deep dive, then the rotation.
+        if (segmentsSinceTalkBreak >= 1) {
+            fun due(type: CueType, first: Duration, every: Duration): Boolean {
+                val last = lastRun[type] ?: return Duration.between(start, now) >= first
+                return Duration.between(last, now) >= every
+            }
+            if (ctx.online && due(CueType.HEADLINES, headlinesFirstAfter, headlinesEvery)) {
+                lastRun[CueType.HEADLINES] = now
+                return talk(Cue(CueType.HEADLINES))
+            }
+            val sinceHeadlines = lastRun[CueType.HEADLINES]?.let { Duration.between(it, now) } ?: Duration.ZERO
+            if (ctx.online && sinceHeadlines >= Duration.ofMinutes(5) && due(CueType.DEEP_DIVE, deepDiveFirstAfter, deepDiveEvery)) {
+                lastRun[CueType.DEEP_DIVE] = now
+                return talk(Cue(CueType.DEEP_DIVE))
+            }
+            val pick = features
+                .filter { f -> lastRun[f.type]?.let { Duration.between(it, now) >= f.minGap } ?: true }
+                .minByOrNull { f -> lastRun[f.type]?.toEpochSecond() ?: (Long.MIN_VALUE + features.indexOf(f)) }
+            if (pick != null) {
+                lastRun[pick.type] = now
+                val notes = if (pick.type == CueType.TRIVIA && locality != null) listOf("we're in $locality") else emptyList()
+                return talk(Cue(pick.type, notes))
             }
         }
 

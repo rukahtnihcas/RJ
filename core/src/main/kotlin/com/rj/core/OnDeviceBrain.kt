@@ -18,6 +18,7 @@ class UnusableReply(message: String) : IllegalStateException(message)
 class OnDeviceBrain(
     private val llm: LocalLlm,
     private val maxBriefingChars: Int = 1_800,
+    private val maxMaterialChars: Int = 2_500,
 ) : RjBrain {
     private var system = ""
     private var catalog: List<SongPick> = emptyList()
@@ -73,6 +74,7 @@ class OnDeviceBrain(
         appendLine("TASK: " + task(cue))
         cue.notes.forEach { appendLine("Note: $it") }
         cue.userSaid?.let { appendLine("Driver said: \"$it\"") }
+        cue.material?.let { appendLine("MATERIAL (use this, don't invent beyond it): " + it.take(maxMaterialChars)) }
     }.trim()
 
     private fun task(cue: Cue): String = when (cue.type) {
@@ -82,7 +84,12 @@ class OnDeviceBrain(
         CueType.PODCAST -> "Write a lively 8-line debate in lines between host and cohost on one headline or a fun everyday " +
             "question. speech is a one-line intro. End with the host asking the driver's view. listen=true, song=null."
         CueType.QUIZ -> "Ask one fair, fun quiz question with 3 choices in quiz. speech is a short lead-in. song=null."
-        CueType.TRIVIA -> "Share one fun, well-known fact about where they are (or a general fact if unsure), then a song."
+        CueType.TRIVIA -> "Tell the local story in MATERIAL in your own words (or a well-known fact about where they are), then a song."
+        CueType.FACT -> "Tell the fact in MATERIAL as a short story with a hook, then a song."
+        CueType.HEADLINES -> "One line to introduce the news bulletin. song=null."
+        CueType.DEEP_DIVE -> "Write this part of the deep dive (see notes) as 10-14 alternating host/cohost lines, about " +
+            "250 words, using facts from MATERIAL. Part 1 introduces the topic; the last part ends with a question to the driver. song=null."
+        CueType.DRIVING -> "A light, kind word about the driving in the notes (gentle nudge or praise), then a song."
         CueType.JOKE -> "Tell one clean, clever joke, then a song."
         CueType.AGENDA_NUDGE -> "Friendly heads-up about the upcoming calendar item, maybe a pep talk, then a song."
         CueType.WEATHER_CHECK -> "Tell them what the weather is doing and what it means for them, then a song."
@@ -109,7 +116,8 @@ class OnDeviceBrain(
             if (catalog.isEmpty()) s
             else catalog.firstOrNull { QuizJudge.normalize(it.title) == QuizJudge.normalize(s.title) }
         }
-        val lines = seg.lines.map { it.copy(text = clean(it.text)) }.filter { it.text.isNotBlank() }.take(14)
+        val lines = seg.lines.map { it.copy(text = clean(it.text)) }.filter { it.text.isNotBlank() }
+            .take(if (cue.type == CueType.DEEP_DIVE) 30 else 14)
         val quiz = seg.quiz?.let { q ->
             val choices = q.choices.map(::clean).filter { it.isNotBlank() }.take(3)
             val answer = choices.firstOrNull { QuizJudge.normalize(it) == QuizJudge.normalize(q.answer) }
@@ -119,15 +127,16 @@ class OnDeviceBrain(
         when (cue.type) {
             CueType.QUIZ -> if (quiz == null) throw UnusableReply("quiz without a valid answer")
             CueType.PODCAST -> if (lines.size < 4 || lines.none { it.speaker == Speaker.COHOST }) throw UnusableReply("debate too short")
+            CueType.DEEP_DIVE -> if (lines.size < 6 || lines.sumOf { it.text.length } < 700) throw UnusableReply("deep dive part too short")
             else -> if (speech.isBlank() && song == null) throw UnusableReply("empty reply")
         }
         // Looks like the model echoed the format instead of talking.
         if (speech.startsWith("{") || speech.contains("\"speech\"")) throw UnusableReply("malformed reply")
         return seg.copy(
             speech = speech,
-            song = song,
             introTag = seg.introTag?.let(::clean)?.takeIf { song != null },
-            lines = if (cue.type == CueType.PODCAST) lines else emptyList(),
+            lines = if (cue.type == CueType.PODCAST || cue.type == CueType.DEEP_DIVE) lines else emptyList(),
+            song = if (cue.type == CueType.DEEP_DIVE || cue.type == CueType.HEADLINES) null else song,
             quiz = if (cue.type == CueType.QUIZ) quiz else null,
             offer = null, // actions stay with Claude or explicit voice commands
             remember = emptyList(),

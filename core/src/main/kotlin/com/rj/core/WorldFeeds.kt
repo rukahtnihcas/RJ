@@ -124,6 +124,26 @@ class NewsClient(private val client: OkHttpClient = http) {
         return out.distinctBy { it.title }
     }
 
+    private fun feedUrl(language: String, country: String, path: String, q: String? = null) =
+        "https://news.google.com/$path".toHttpUrl().newBuilder().apply {
+            q?.let { addQueryParameter("q", it) }
+            addQueryParameter("hl", "$language-$country"); addQueryParameter("gl", country); addQueryParameter("ceid", "$country:$language")
+        }.build().toString()
+
+    /** Top-10 world, national and local headlines for the bulletin. */
+    fun bulletins(language: String, country: String, nationalLabel: String, city: String?): Bulletins {
+        val world = get(feedUrl(language, country, "rss/headlines/section/topic/WORLD")).orEmpty().take(10).map { it.copy(scope = NewsScope.WORLD) }
+        val national = get(feedUrl(language, country, "rss/headlines/section/topic/NATION")).orEmpty().take(10).map { it.copy(scope = NewsScope.NATIONAL) }
+        val local = city?.takeIf { it.isNotBlank() }?.let { c ->
+            get(feedUrl(language, country, "rss/headlines/section/geo/${c.replace(' ', '+')}")).orEmpty().take(10).map { it.copy(scope = NewsScope.LOCAL) }
+        }.orEmpty()
+        return Bulletins(world, national, local, nationalLabel, city)
+    }
+
+    /** Coverage of one story from several outlets, with snippets: material for a deep dive. */
+    fun coverage(language: String, country: String, query: String, max: Int = 12): List<NewsItem> =
+        get(feedUrl(language, country, "rss/search", "$query when:3d")).orEmpty().take(max)
+
     private fun get(url: String): List<NewsItem>? = runCatching {
         client.newCall(Request.Builder().url(url).build()).execute().use { r ->
             if (!r.isSuccessful) null else parseRss(r.body!!.byteStream())
@@ -144,7 +164,11 @@ class NewsClient(private val client: OkHttpClient = http) {
                 val source = el.text("source")
                 // Google News titles look like "Headline - Source"; drop the duplicated suffix.
                 val title = if (source != null) rawTitle.removeSuffix(" - $source") else rawTitle
-                NewsItem(title = title.trim(), source = source)
+                // Descriptions are small HTML fragments (often a list of related coverage); keep the text.
+                val summary = el.text("description")
+                    ?.replace(Regex("<[^>]+>"), " ")?.replace("&nbsp;", " ")?.replace(Regex("\\s+"), " ")?.trim()
+                    ?.takeIf { it.isNotEmpty() && it != title.trim() }
+                NewsItem(title = title.trim(), source = source, summary = summary)
             }
         }
 

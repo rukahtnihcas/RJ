@@ -53,11 +53,14 @@ class ContentPack(
 class OfflineBrain(
     private val pack: ContentPack = ContentPack.load(),
     private val random: Random = Random.Default,
+    /** Remembers what's been used across drives, so nothing repeats until everything has been heard. */
+    private val seen: SeenStore = InMemorySeen(),
+    /** Extra fresh quiz questions (fetched online and cached by the app). */
+    private val extraQuiz: () -> List<QuizQuestion> = { emptyList() },
 ) : RjBrain {
     private var persona = Persona()
     private var profile = UserProfile()
     private var catalog: List<SongPick> = emptyList()
-    private val used = mutableMapOf<String, MutableSet<Int>>()
 
     private val name get() = profile.name.ifBlank { "my friend" }
 
@@ -65,14 +68,19 @@ class OfflineBrain(
         this.persona = persona; this.profile = profile; this.catalog = catalog
     }
 
-    /** Pick an unused item from a list, cycling once everything has been used. */
-    private fun <T> fresh(bucket: String, items: List<T>): T? {
+    /**
+     * Pick an item never used before (across drives). Once everything in a list has been heard, the one
+     * heard longest ago comes back first.
+     */
+    private fun <T> fresh(bucket: String, items: List<T>, keyOf: (T) -> String = { "$bucket:" + it.toString().hashCode() }): T? {
         if (items.isEmpty()) return null
-        val seen = used.getOrPut(bucket) { mutableSetOf() }
-        if (seen.size >= items.size) seen.clear()
-        val i = (items.indices - seen).random(random)
-        seen += i
-        return items[i]
+        val unseen = items.filter { !seen.seen(keyOf(it)) }
+        val choice = if (unseen.isNotEmpty()) unseen.random(random) else {
+            val order = seen.recent("$bucket:", Int.MAX_VALUE)
+            items.minBy { order.indexOf(keyOf(it)) }
+        }
+        seen.mark(keyOf(choice))
+        return choice
     }
 
     private fun pick(vararg options: String) = options[random.nextInt(options.size)]
@@ -83,7 +91,7 @@ class OfflineBrain(
         CueType.NEWS_BREAK -> withSong(ctx, "No news wire out here, so here's something better. ${fresh("fact", pack.facts)}")
         CueType.PODCAST -> podcast()
         CueType.QUIZ -> quiz(cue, ctx)
-        CueType.TRIVIA -> trivia(ctx)
+        CueType.TRIVIA -> trivia(ctx, cue)
         CueType.JOKE -> withSong(ctx, pick("Okay, joke time. ", "Here's one for you. ", "Brace yourself. ") +
             (fresh("joke", pack.jokes) ?: "") + " " + pick("I'll be here all week.", "Thank you, thank you.", "You're welcome."))
         CueType.AGENDA_NUDGE -> withSong(ctx, "Heads up, $name: ${cue.notes.firstOrNull() ?: "something's coming up on your calendar"}. " +
@@ -95,6 +103,14 @@ class OfflineBrain(
             "Stuck in a jam? Perfect excuse for more music. ",
         ) + "Here's a fact to pass the time: ${fresh("fact", pack.facts)}")
         CueType.INBOX -> withSong(ctx, inboxLine(cue, ctx))
+        CueType.FACT -> withSong(ctx, cue.material?.let { pick("Here's something interesting. ", "Did you know? ") + firstSentences(it, 3) }
+            ?: (pick("Here's a fact for you. ", "Did you know? ") + (fresh("fact", pack.facts) ?: "")))
+        CueType.HEADLINES -> Segment(speech = pick("Time for the headlines.", "Here's the news.", "Let's catch up on the news."))
+        CueType.DEEP_DIVE -> deepDive(cue)
+        CueType.DRIVING -> withSong(ctx, cue.notes.firstOrNull { it.startsWith("praise") }?.let {
+            pick("Silky smooth driving, $name. Your passengers, if you had any, would be asleep.", "Lovely smooth driving. That's how it's done.")
+        } ?: pick("Ooh, that was a bit lively back there. Easy does it, we're in no rush.",
+            "Gentle on the pedals, $name. Smooth is fast, as the racing drivers say."))
         CueType.RUNNING_LATE -> Segment(
             speech = "Bit of news on the traffic, $name: ${cue.notes.firstOrNull() ?: "we might be a little late"}. " +
                 "No stress, we'll get there safely. Want me to let them know?",
@@ -114,6 +130,23 @@ class OfflineBrain(
         ))
         CueType.REPLY -> reply(cue, ctx)
         CueType.SIGN_OFF -> Segment(speech = signOff(cue, ctx))
+    }
+
+    private fun firstSentences(text: String, n: Int): String =
+        Regex("(?<=[.!?])\\s+").split(text.trim()).take(n).joinToString(" ")
+
+    /** Offline deep dive: read the gathered material in two voices, a slice per part. */
+    private fun deepDive(cue: Cue): Segment {
+        val part = cue.notes.firstNotNullOfOrNull { Regex("part (\\d+) of (\\d+)").find(it) }
+            ?.let { it.groupValues[1].toInt() to it.groupValues[2].toInt() } ?: (1 to 1)
+        val topic = cue.notes.firstOrNull { it.startsWith("topic:") }?.removePrefix("topic:")?.trim() ?: "today's big story"
+        val sentences = Regex("(?<=[.!?])\\s+").split(cue.material.orEmpty()).map { it.trim() }.filter { it.length > 30 }
+        val per = (sentences.size / part.second).coerceAtLeast(3)
+        val slice = sentences.drop((part.first - 1) * per).take(per)
+        val lines = slice.mapIndexed { i, t -> SpokenLine(if (i % 2 == 0) Speaker.HOST else Speaker.COHOST, t) }.toMutableList()
+        if (part.first == part.second) lines += SpokenLine(Speaker.HOST, "What do you make of it all, $name?")
+        val intro = if (part.first == 1) "Time for our deep dive. Today: $topic" else ""
+        return Segment(speech = intro, lines = lines, listen = part.first == part.second)
     }
 
     private fun inboxLine(cue: Cue, ctx: ShowContext): String {
@@ -200,11 +233,19 @@ class OfflineBrain(
                 ))
             }
         }
-        val q = fresh("quiz", pack.quiz) ?: return Segment(speech = "Quiz machine's empty. Back to the music.")
+        val online = extraQuiz().filter { !seen.seen(KnowledgeClient.quizKey(it)) }
+        val q = (online.firstOrNull()?.also { seen.mark(KnowledgeClient.quizKey(it)) }
+            ?: fresh("quiz", pack.quiz) { KnowledgeClient.quizKey(it) })
+            ?: return Segment(speech = "Quiz machine's empty. Back to the music.")
         return Segment(speech = lead, quiz = q.copy(choices = q.choices.shuffled(random)))
     }
 
-    private fun trivia(ctx: ShowContext): Segment {
+    private fun trivia(ctx: ShowContext, cue: Cue? = null): Segment {
+        cue?.material?.let { m ->
+            val where = ctx.drive?.locality ?: profile.homeCity
+            return withSong(ctx, pick("Local trivia. ", "Here's one about where we are. ") +
+                (if (where.isNotBlank()) "Around $where: " else "") + firstSentences(m, 3))
+        }
         val locality = ctx.drive?.locality?.lowercase()
         val home = profile.homeCity.lowercase()
         val placeKey = pack.places.keys.firstOrNull { k -> locality?.contains(k) == true }

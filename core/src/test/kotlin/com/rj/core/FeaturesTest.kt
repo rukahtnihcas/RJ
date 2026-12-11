@@ -130,9 +130,13 @@ class PlannerFeaturesTest {
         val p = ShowPlanner()
         val seen = mutableListOf<CueType>()
         for (m in 0L..120L step 4) seen += p.next(ctx(m)).type
-        listOf(CueType.NEWS_BREAK, CueType.TRIVIA, CueType.QUIZ, CueType.PODCAST, CueType.CHECK_IN).forEach {
-            assertTrue(it in seen, "$it never scheduled: $seen")
-        }
+        listOf(CueType.HEADLINES, CueType.DEEP_DIVE, CueType.TRIVIA, CueType.FACT, CueType.QUIZ, CueType.PODCAST,
+            CueType.JOKE, CueType.CHECK_IN).forEach { assertTrue(it in seen, "$it never scheduled: $seen") }
+        // Something interesting after every other song.
+        seen.drop(1).chunked(2).filter { it.size == 2 }.forEach { (a, b) -> assertTrue(a == CueType.LINK || b == CueType.LINK, "$seen") }
+        // Headlines every ~30 minutes, the deep dive about hourly.
+        assertEquals(4, seen.count { it == CueType.HEADLINES })
+        assertEquals(2, seen.count { it == CueType.DEEP_DIVE })
         // Never two talk features back to back.
         seen.zipWithNext().forEach { (a, b) -> assertFalse(a != CueType.LINK && a != CueType.OPENER && b != CueType.LINK && a == b) }
     }

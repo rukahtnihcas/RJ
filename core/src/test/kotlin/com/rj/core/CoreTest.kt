@@ -47,10 +47,13 @@ class PlannerTest {
         val p = ShowPlanner()
         assertEquals(CueType.OPENER, p.next(ctx(t0)).type)
         assertEquals(CueType.LINK, p.next(ctx(t0.plusMinutes(4))).type)
-        assertEquals(CueType.LINK, p.next(ctx(t0.plusMinutes(8))).type)
-        // 16 minutes in, two songs since the last talk break: news is due.
-        assertEquals(CueType.NEWS_BREAK, p.next(ctx(t0.plusMinutes(16))).type)
+        // Every other song: the headline bulletin is due first...
+        assertEquals(CueType.HEADLINES, p.next(ctx(t0.plusMinutes(8))).type)
+        assertEquals(CueType.LINK, p.next(ctx(t0.plusMinutes(12))).type)
+        // ...then the deep dive, then the "something interesting" rotation.
+        assertEquals(CueType.DEEP_DIVE, p.next(ctx(t0.plusMinutes(16))).type)
         assertEquals(CueType.LINK, p.next(ctx(t0.plusMinutes(20))).type)
+        assertEquals(CueType.TRIVIA, p.next(ctx(t0.plusMinutes(24))).type)
     }
 
     @Test fun nudgesUpcomingEventOnce() {
