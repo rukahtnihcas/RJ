@@ -34,6 +34,8 @@ class DriveTracker(private val context: Context) : LocationListener {
     private var lastGeocodeAt: ZonedDateTime? = null
     private var lastGeocodeLoc: Location? = null
     var destination: String? = null
+    /** Called with every accepted GPS fix (used for driving-style analysis). */
+    var onFix: ((Location) -> Unit)? = null
 
     fun hasPermission() = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
         PackageManager.PERMISSION_GRANTED
@@ -75,6 +77,7 @@ class DriveTracker(private val context: Context) : LocationListener {
         val now = ZonedDateTime.now()
         crawlingSince = if (speedKph < 8) crawlingSince ?: now else null
         lastLocation = loc
+        onFix?.invoke(loc)
     }
 
     @Deprecated("Required for API < 29")

@@ -43,6 +43,7 @@ import com.rj.app.data.MusicSource
 import com.rj.app.data.OnDeviceAi
 import com.rj.app.data.VoiceAccent
 import com.rj.app.data.VoiceEngine
+import com.rj.app.voice.KokoroVoice
 import androidx.compose.material3.Switch
 import com.rj.core.Persona
 
@@ -105,7 +106,20 @@ fun SettingsScreen(
         Text("Accent", style = MaterialTheme.typography.bodyMedium)
         Chips(VoiceAccent.entries, settings.accent, { it.label }) { onChange(settings.copy(accent = it)) }
         Toggle("Deep voice", settings.deepVoice) { onChange(settings.copy(deepVoice = it)) }
-        if (settings.voiceEngine == VoiceEngine.ELEVENLABS) {
+        if (settings.voiceEngine == VoiceEngine.KOKORO) {
+            Hint("Kokoro: a natural neural voice that runs on the phone. Free, unlimited, works offline. ${connections.kokoroStatus}.")
+            if (!connections.kokoroStatus.startsWith("Ready") && !connections.kokoroStatus.startsWith("Downloading")) {
+                OutlinedButton(onClick = connections.onDownloadKokoro) { Text("Download natural voice (132 MB)") }
+            }
+            Text("Host voice", style = MaterialTheme.typography.bodyMedium)
+            Chips(KokoroVoice.entries, runCatching { KokoroVoice.valueOf(settings.kokoroHost) }.getOrDefault(KokoroVoice.GEORGE), { it.label }) {
+                onChange(settings.copy(kokoroHost = it.name))
+            }
+            Text("Co-host voice", style = MaterialTheme.typography.bodyMedium)
+            Chips(KokoroVoice.entries, runCatching { KokoroVoice.valueOf(settings.kokoroCohost) }.getOrDefault(KokoroVoice.EMMA), { it.label }) {
+                onChange(settings.copy(kokoroCohost = it.name))
+            }
+        } else if (settings.voiceEngine == VoiceEngine.ELEVENLABS) {
             Field("ElevenLabs API key", settings.elevenLabsKey, secret = true) { onChange(settings.copy(elevenLabsKey = it)) }
             Field("Host voice ID", settings.hostVoiceId) { onChange(settings.copy(hostVoiceId = it)) }
             Field("Co-host voice ID", settings.cohostVoiceId) { onChange(settings.copy(cohostVoiceId = it)) }
@@ -205,6 +219,41 @@ fun SettingsScreen(
             Hint("Start a drive while connected to the car's Bluetooth and RJ will remember it.")
         }
 
+        Section("News")
+        Field("National news edition (country code)", settings.newsCountry, hint = "IN") { onChange(settings.copy(newsCountry = it)) }
+        Field("National headlines are called", settings.newsNationalLabel, hint = "Indian") { onChange(settings.copy(newsNationalLabel = it)) }
+        Field("Local news city (blank = where you're driving)", settings.newsCity, hint = "Pune") { onChange(settings.copy(newsCity = it)) }
+        Text("Headline bulletin (world, ${settings.newsNationalLabel.ifBlank { "national" }} and local top 10) every ${settings.headlinesEveryMinutes} min",
+            style = MaterialTheme.typography.bodySmall)
+        Slider(
+            value = settings.headlinesEveryMinutes.toFloat(),
+            onValueChange = { onChange(settings.copy(headlinesEveryMinutes = (it / 5).toInt() * 5)) },
+            valueRange = 15f..60f, steps = 8,
+        )
+        Toggle("10-minute deep dive on a new story each hour", settings.deepDiveEnabled) { onChange(settings.copy(deepDiveEnabled = it)) }
+
+        Section("Free AI (no Claude key needed)")
+        Hint("Used when there's no Claude key, or Claude is unavailable. Free tiers have daily limits, so the show rotates between every provider you switch on. Pollinations needs no key at all; the others need a free key from their websites (see README).")
+        settings.freeProviders.forEachIndexed { i, fp ->
+            Toggle(fp.provider.name, fp.enabled) { on ->
+                onChange(settings.copy(freeProviders = settings.freeProviders.toMutableList().also { it[i] = fp.copy(enabled = on) }))
+            }
+            if (fp.enabled && !fp.provider.name.contains("no key")) {
+                Field("${fp.provider.name} API key", fp.provider.apiKey, secret = true) { key ->
+                    onChange(settings.copy(freeProviders = settings.freeProviders.toMutableList().also {
+                        it[i] = fp.copy(provider = fp.provider.copy(apiKey = key))
+                    }))
+                }
+            }
+            if (fp.enabled) {
+                Field("${fp.provider.name} model", fp.provider.model) { model ->
+                    onChange(settings.copy(freeProviders = settings.freeProviders.toMutableList().also {
+                        it[i] = fp.copy(provider = fp.provider.copy(model = model))
+                    }))
+                }
+            }
+        }
+
         Section("Brain")
         Chips(BrainMode.entries, settings.brainMode, { it.label }) { onChange(settings.copy(brainMode = it)) }
         Hint(if (settings.brainMode == BrainMode.AUTO) "Claude writes the show when you're online; the on-device AI (or the scripted host) takes over in dead zones."
@@ -266,6 +315,8 @@ data class ConnectionsUi(
     val gemmaStatus: String,
     val onDownloadGemma: () -> Unit,
     val onDeleteGemma: () -> Unit,
+    val kokoroStatus: String,
+    val onDownloadKokoro: () -> Unit,
 )
 
 @Composable

@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
                 var msSignedIn by remember { mutableStateOf(engine.microsoft.signedIn) }
                 var nanoStatus by remember { mutableStateOf<String?>(null) }
                 var gemmaStatus by remember { mutableStateOf(engine.localAi.gemmaStatus()) }
+                var kokoroStatus by remember { mutableStateOf(engine.kokoroStatus()) }
 
                 val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
                     // Start regardless: every context source degrades gracefully if its permission is denied.
@@ -67,6 +68,7 @@ class MainActivity : ComponentActivity() {
                         // Keep the Gemma download progress fresh while Settings is open.
                         while (true) {
                             gemmaStatus = engine.localAi.gemmaStatus()
+                            kokoroStatus = engine.kokoroStatus()
                             kotlinx.coroutines.delay(2_000)
                         }
                     }
@@ -120,6 +122,8 @@ class MainActivity : ComponentActivity() {
                                 gemmaStatus = engine.localAi.gemmaStatus()
                             },
                             onDeleteGemma = { engine.localAi.deleteGemma(); gemmaStatus = engine.localAi.gemmaStatus() },
+                            kokoroStatus = kokoroStatus,
+                            onDownloadKokoro = { engine.downloadKokoro(); kokoroStatus = engine.kokoroStatus() },
                         ),
                         onClearMemories = { MemoryStore(this).clear() },
                     )

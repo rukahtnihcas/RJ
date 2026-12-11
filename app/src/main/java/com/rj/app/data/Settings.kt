@@ -23,8 +23,15 @@ enum class MusicSource(val label: String) {
 }
 
 enum class VoiceEngine(val label: String) {
-    DEVICE("On-device"),
-    ELEVENLABS("ElevenLabs (natural)"),
+    KOKORO("Natural (free, on-device)"),
+    DEVICE("Phone voice"),
+    ELEVENLABS("ElevenLabs (paid)"),
+}
+
+/** A free cloud AI provider as configured by the driver. */
+data class FreeProviderSetting(val provider: com.rj.core.FreeProvider, val enabled: Boolean) {
+    /** Usable: switched on, and either key-less or has a key. */
+    val usable get() = enabled && (provider.apiKey.isNotBlank() || provider.name.contains("no key"))
 }
 
 /** Accent for both voice engines; also steers the RJ's wording. */
@@ -59,7 +66,7 @@ data class AppSettings(
     val musicApp: MusicApp = MusicApp.SPOTIFY,
     /** Fallback gap between links when we can't see the music app's track progress. */
     val linkEveryMinutes: Int = 4,
-    val voiceEngine: VoiceEngine = VoiceEngine.DEVICE,
+    val voiceEngine: VoiceEngine = VoiceEngine.KOKORO,
     val elevenLabsKey: String = "",
     val hostVoiceId: String = DEFAULT_HOST_VOICE,
     val cohostVoiceId: String = DEFAULT_COHOST_VOICE,
@@ -89,6 +96,25 @@ data class AppSettings(
     /** Also use the on-device model when online and a Claude key is set (fully private shows). */
     val preferOnDevice: Boolean = false,
     val gemmaModelUrl: String = DEFAULT_GEMMA_URL,
+
+    // --- Natural voice (Kokoro) ---
+    val kokoroHost: String = "GEORGE",
+    val kokoroCohost: String = "EMMA",
+
+    // --- Free cloud AI (used when there's no Claude key, or Claude fails) ---
+    val freeProviders: List<FreeProviderSetting> = com.rj.core.FreeProvider.PRESETS.map {
+        FreeProviderSetting(it, enabled = true)
+    },
+
+    // --- News ---
+    /** Country for the national bulletin (Google News edition), e.g. "IN". */
+    val newsCountry: String = "IN",
+    /** How the national section is introduced: "the top ten Indian headlines". */
+    val newsNationalLabel: String = "Indian",
+    /** City for local headlines; blank = wherever you're driving. */
+    val newsCity: String = "",
+    val headlinesEveryMinutes: Int = 30,
+    val deepDiveEnabled: Boolean = true,
 ) {
     val vipList: List<String> get() = vipNames.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
@@ -110,7 +136,25 @@ class SettingsStore(context: Context) {
     private inline fun <reified E : Enum<E>> enumOf(key: String, default: E): E =
         runCatching { enumValueOf<E>(prefs.getString(key, null) ?: return default) }.getOrDefault(default)
 
+    private fun loadProviders(defaults: List<FreeProviderSetting>): List<FreeProviderSetting> {
+        val raw = prefs.getString("freeProviders", null) ?: return defaults
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                FreeProviderSetting(
+                    com.rj.core.FreeProvider(o.getString("name"), o.getString("baseUrl"), o.getString("model"), o.optString("apiKey")),
+                    o.optBoolean("enabled", true),
+                )
+            }
+        }.getOrDefault(defaults)
+    }
+
     fun load(): AppSettings = with(prefs) {
+        // One-time switch to the free natural voice (ElevenLabs' free tier runs out quickly).
+        if (!getBoolean("voiceMigratedToKokoro", false)) {
+            edit().putString("voiceEngine", VoiceEngine.KOKORO.name).putBoolean("voiceMigratedToKokoro", true).apply()
+        }
         val d = AppSettings()
         AppSettings(
             apiKey = getString("apiKey", "")!!,
@@ -154,6 +198,14 @@ class SettingsStore(context: Context) {
             onDeviceAi = enumOf("onDeviceAi", d.onDeviceAi),
             preferOnDevice = getBoolean("preferOnDevice", d.preferOnDevice),
             gemmaModelUrl = getString("gemmaModelUrl", d.gemmaModelUrl)!!.ifBlank { d.gemmaModelUrl },
+            kokoroHost = getString("kokoroHost", d.kokoroHost)!!,
+            kokoroCohost = getString("kokoroCohost", d.kokoroCohost)!!,
+            freeProviders = loadProviders(d.freeProviders),
+            newsCountry = getString("newsCountry", d.newsCountry)!!.ifBlank { d.newsCountry },
+            newsNationalLabel = getString("newsNationalLabel", d.newsNationalLabel)!!.ifBlank { d.newsNationalLabel },
+            newsCity = getString("newsCity", "")!!,
+            headlinesEveryMinutes = getInt("headlinesEveryMinutes", d.headlinesEveryMinutes),
+            deepDiveEnabled = getBoolean("deepDiveEnabled", d.deepDiveEnabled),
         )
     }
 
@@ -194,6 +246,17 @@ class SettingsStore(context: Context) {
             .putString("onDeviceAi", s.onDeviceAi.name)
             .putBoolean("preferOnDevice", s.preferOnDevice)
             .putString("gemmaModelUrl", s.gemmaModelUrl.trim())
+            .putString("kokoroHost", s.kokoroHost)
+            .putString("kokoroCohost", s.kokoroCohost)
+            .putString("freeProviders", org.json.JSONArray(s.freeProviders.map { p ->
+                org.json.JSONObject().put("name", p.provider.name).put("baseUrl", p.provider.baseUrl.trim())
+                    .put("model", p.provider.model.trim()).put("apiKey", p.provider.apiKey.trim()).put("enabled", p.enabled)
+            }).toString())
+            .putString("newsCountry", s.newsCountry.trim().uppercase())
+            .putString("newsNationalLabel", s.newsNationalLabel.trim())
+            .putString("newsCity", s.newsCity.trim())
+            .putInt("headlinesEveryMinutes", s.headlinesEveryMinutes)
+            .putBoolean("deepDiveEnabled", s.deepDiveEnabled)
             .apply()
     }
 
@@ -291,5 +354,51 @@ class DriveStats(context: Context) {
         if (drives > 1) add("drive number $drives together")
         if (totalKm >= 1) add("${totalKm.toInt()} km driven together so far")
         if (quizAsked > 0) add("lifetime quiz score $quizCorrect out of $quizAsked, best round $bestQuizStreak")
+    }
+}
+
+/**
+ * What the show has already said, kept across drives (trivia, facts, quiz questions, deep-dive topics),
+ * so it stays fresh. Newest last; capped so it never grows without bound.
+ */
+class SeenPrefs(context: Context) : com.rj.core.SeenStore {
+    private val prefs = context.getSharedPreferences("rj_seen", Context.MODE_PRIVATE)
+    private val keys: LinkedHashSet<String> = runCatching {
+        val arr = JSONArray(prefs.getString("keys", "[]"))
+        LinkedHashSet((0 until arr.length()).map { arr.getString(it) })
+    }.getOrDefault(LinkedHashSet())
+
+    @Synchronized override fun seen(key: String) = key in keys
+
+    @Synchronized override fun mark(key: String) {
+        keys.remove(key); keys += key
+        while (keys.size > MAX) keys.remove(keys.first())
+        prefs.edit().putString("keys", JSONArray(keys.toList()).toString()).apply()
+    }
+
+    @Synchronized override fun recent(prefix: String, limit: Int): List<String> =
+        keys.filter { it.startsWith(prefix) }.takeLast(limit)
+
+    private companion object { const val MAX = 3_000 }
+}
+
+/** Fresh quiz questions fetched online, kept for offline drives. */
+class QuizCache(context: Context) {
+    private val prefs = context.getSharedPreferences("rj_quiz_cache", Context.MODE_PRIVATE)
+
+    fun all(): List<com.rj.core.QuizQuestion> = runCatching {
+        val arr = JSONArray(prefs.getString("q", "[]"))
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            val choices = o.getJSONArray("c").let { c -> (0 until c.length()).map { c.getString(it) } }
+            com.rj.core.QuizQuestion(o.getString("q"), choices, o.getString("a"), fact = o.optString("f").ifEmpty { null })
+        }
+    }.getOrDefault(emptyList())
+
+    fun add(questions: List<com.rj.core.QuizQuestion>) {
+        val merged = (all() + questions).distinctBy { it.question }.takeLast(150)
+        prefs.edit().putString("q", JSONArray(merged.map { q ->
+            org.json.JSONObject().put("q", q.question).put("c", JSONArray(q.choices)).put("a", q.answer).put("f", q.fact ?: "")
+        }).toString()).apply()
     }
 }

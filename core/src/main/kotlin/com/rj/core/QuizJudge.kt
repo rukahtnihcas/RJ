@@ -93,6 +93,7 @@ object IntentRouter {
         fun has(vararg w: String) = w.any { Regex("\\b$it\\b").containsMatchIn(s) }
         return when {
             has("quiz", "quiz me", "test me", "ask me a question", "play a game", "name that tune") -> CueType.QUIZ
+            has("deep dive", "deepdive", "explain the news", "in depth") -> CueType.DEEP_DIVE
             has("podcast", "debate", "discussion", "discuss") -> CueType.PODCAST
             has("trivia", "fun fact", "tell me about this place", "where are we", "tell me about here") -> CueType.TRIVIA
             has("news", "headlines", "what s happening", "whats happening") -> CueType.NEWS_BREAK

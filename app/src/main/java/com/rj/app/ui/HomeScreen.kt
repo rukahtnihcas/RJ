@@ -214,7 +214,9 @@ fun HomeScreen(
                     "Quiz me" to CueType.QUIZ,
                     "Podcast" to CueType.PODCAST,
                     "Local trivia" to CueType.TRIVIA,
-                    "News" to CueType.NEWS_BREAK,
+                    "Headlines" to CueType.NEWS_BREAK,
+                    "Deep dive" to CueType.DEEP_DIVE,
+                    "Fact" to CueType.FACT,
                     "Joke" to CueType.JOKE,
                 ).forEach { (label, type) ->
                     AssistChip(

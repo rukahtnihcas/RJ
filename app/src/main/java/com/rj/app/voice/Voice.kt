@@ -20,6 +20,9 @@ import com.rj.app.data.VoiceEngine
 import com.rj.core.Speaker
 import com.rj.core.SpokenLine
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -36,8 +39,13 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.resume
 
+/**
+ * Speech goes out as "navigation guidance", the same way Google Maps speaks directions. Music apps
+ * (Spotify, YouTube Music...) reliably fade down under navigation prompts instead of pausing, which is
+ * exactly the radio "talk over the music bed" effect.
+ */
 internal val speechAttributes: AudioAttributes = AudioAttributes.Builder()
-    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
     .build()
 
@@ -50,6 +58,19 @@ class VoiceDesk(context: Context) {
     private val audio = context.getSystemService(AudioManager::class.java)
     private val device = DeviceVoice(context)
     private val cloud = ElevenLabsVoice(context)
+    val kokoro = KokoroEngine(context)
+
+    var kokoroHost = KokoroVoice.GEORGE
+    var kokoroCohost = KokoroVoice.EMMA
+    var kokoroSpeed = 1.0f
+    /** Is the music app playing? / start it again. Used to keep the music bed going under speech. */
+    var musicPlaying: () -> Boolean = { false }
+    var resumeMusic: () -> Unit = {}
+
+    // Pre-rendered Kokoro audio, so lines start instantly.
+    private val kokoroCache = object : LinkedHashMap<String, KokoroEngine.Pcm>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, KokoroEngine.Pcm>) = size > 40
+    }
 
     var engine = VoiceEngine.DEVICE
     var elevenLabsKey = ""
@@ -61,6 +82,17 @@ class VoiceDesk(context: Context) {
         private set
 
     private val useCloud get() = engine == VoiceEngine.ELEVENLABS && elevenLabsKey.isNotBlank() && isOnline()
+    private val useKokoro get() = engine == VoiceEngine.KOKORO && kokoro.installed
+
+    private fun kokoroVoice(s: Speaker) = if (s == Speaker.COHOST) kokoroCohost else kokoroHost
+
+    private fun renderKokoro(text: String, speaker: Speaker): KokoroEngine.Pcm {
+        val key = "${kokoroVoice(speaker).name}|$kokoroSpeed|$text"
+        synchronized(kokoroCache) { kokoroCache[key]?.let { return it } }
+        val pcm = kokoro.synthesize(text, kokoroVoice(speaker), kokoroSpeed)
+        synchronized(kokoroCache) { kokoroCache[key] = pcm }
+        return pcm
+    }
 
     /**
      * @param localeTag accent for the phone voice, e.g. "en-GB" (blank = phone default)
@@ -89,11 +121,16 @@ class VoiceDesk(context: Context) {
 
     /** Render upcoming lines in the background so they play instantly when it's their turn. */
     suspend fun prefetch(parts: List<SpokenLine>) {
-        if (!useCloud) return
-        withContext(Dispatchers.IO) {
-            parts.forEach { runCatching { cloud.render(it.text, voiceFor(it.speaker), elevenLabsKey) } }
+        when {
+            useKokoro -> withContext(Dispatchers.IO) { parts.forEach { runCatching { renderKokoro(it.text, it.speaker) } } }
+            useCloud -> withContext(Dispatchers.IO) {
+                parts.forEach { runCatching { cloud.render(it.text, voiceFor(it.speaker), elevenLabsKey) } }
+            }
         }
     }
+
+    /** Load the voice model ahead of the first line. */
+    suspend fun warmUp() { if (useKokoro) withContext(Dispatchers.IO) { runCatching { kokoro.warmUp() } } }
 
     /**
      * Speak and suspend until finished.
@@ -104,21 +141,46 @@ class VoiceDesk(context: Context) {
         val focus = AudioFocusRequest.Builder(
             if (duck) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK else AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
         ).setAudioAttributes(speechAttributes).build()
+        val wasPlaying = duck && musicPlaying()
         audio.requestAudioFocus(focus)
         try {
-            val spoke = useCloud && runCatching {
-                val file = withContext(Dispatchers.IO) { cloud.render(text, voiceFor(speaker), elevenLabsKey) }
-                cloud.play(file)
-                lastError = null
-                true
-            }.getOrElse { e ->
-                lastError = "Natural voice unavailable (${e.message}), using the phone's voice."
-                false
+            coroutineScope {
+                // A few music apps pause instead of fading down: if that happens, start them again so the
+                // bed keeps playing under the voice. Runs alongside the speech, not before it.
+                val watcher = if (wasPlaying) launch {
+                    delay(800)
+                    if (!musicPlaying()) resumeMusic()
+                } else null
+                speakWithBestVoice(text, speaker)
+                watcher?.cancel()
             }
-            if (!spoke) device.speak(text, speaker)
         } finally {
             audio.abandonAudioFocusRequest(focus)
         }
+    }
+
+    private suspend fun speakWithBestVoice(text: String, speaker: Speaker) {
+        if (useKokoro) {
+            val ok = runCatching {
+                val pcm = withContext(Dispatchers.IO) { renderKokoro(text, speaker) }
+                KokoroEngine.play(pcm, speechAttributes)
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                lastError = "Natural voice problem (${e.message}), using the phone's voice."
+            }.isSuccess
+            if (ok) { lastError = null; return }
+        }
+        if (useCloud) {
+            val ok = runCatching {
+                val file = withContext(Dispatchers.IO) { cloud.render(text, voiceFor(speaker), elevenLabsKey) }
+                cloud.play(file)
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                lastError = "ElevenLabs unavailable (${e.message}), using another voice."
+            }.isSuccess
+            if (ok) { lastError = null; return }
+        }
+        device.speak(text, speaker)
     }
 
     private fun voiceFor(s: Speaker) = if (s == Speaker.COHOST) cohostVoiceId else hostVoiceId

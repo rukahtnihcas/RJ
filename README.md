@@ -77,6 +77,49 @@ app. Reading messages aloud happens on the phone. Nothing is ever sent without a
 4. Copy the **Application (client) ID** into RJ → Settings → Connections, tap **Sign in to Outlook**,
    and enter the code shown at microsoft.com/devicelogin.
 
+## The show's rhythm
+
+- **After every other song, something interesting**: local trivia, a fresh fact, a quiz, a two-voice
+  debate, a joke or a check-in. They rotate so the same kind never comes back too soon.
+- **Headline bulletin** every 30 minutes (adjustable): the top ten **world**, **Indian** (national
+  edition is configurable) and **local** headlines, read exactly as published from Google News. Nothing
+  is reworded by AI, so nothing is made up.
+- **10-minute deep dive** about once an hour on a headline story that has **never been covered before**.
+  It's five parts in two voices (what happened, background, the different sides, what it means, what
+  next), built from the story's coverage across outlets plus Wikipedia background. Each part is written
+  while the previous one plays.
+- **Always fresh**: local trivia comes from Wikipedia articles about places within 10 km, facts from
+  Wikipedia's "On this day", quiz questions from Open Trivia DB (cached for offline drives). The app
+  remembers everything it has said across drives and never repeats it.
+- **Driving style**: the phone's accelerometer (gravity removed, so any mount angle works), gyroscope and
+  GPS detect sharp stops, punchy getaways, quick corners and the phone being picked up. They feed a
+  smoothness score, the odd light-hearted nudge, praise for a long smooth stretch, and the drive recap.
+
+## Free natural voice
+
+**Natural (free, on-device)** is the default voice: Kokoro-82M (Apache 2.0) through sherpa-onnx, with
+British voices (George and Lewis are deep male, Daniel, Fable, Emma, Alice and more). It's a one-time 132 MB
+download, then it's unlimited, offline and costs nothing. Lines are pre-rendered while the previous one
+plays.
+
+## Free AI without a Claude key
+
+The show's writer falls back through: **Claude** (if you add a key), **free cloud AI**, the
+**on-device model**, then the **scripted host**. Free cloud AI uses any OpenAI-compatible free tier and
+rotates between them when one hits its limit:
+
+| Provider | Free key from | Notes |
+|---|---|---|
+| Pollinations | none needed | Works out of the box; slower, rate-limited |
+| Groq | console.groq.com/keys | Very fast; around 1,000 requests/day on the free plan |
+| Google Gemini | aistudio.google.com/apikey | Free tier with per-model daily limits |
+| OpenRouter | openrouter.ai/keys | ":free" models, 50/day (1,000/day after a one-off $10 top-up) |
+| Cerebras | cloud.cerebras.ai | Fast; check current free-tier terms |
+
+A one-hour drive uses roughly 40-60 requests (a deep dive is 5), so one free key comfortably covers
+daily driving. Model names change over time and can be edited in Settings. Free tiers may use your
+prompts to improve their services.
+
 ## On-device AI (Gemini Nano / Gemma 4)
 
 The show's writer falls back through three tiers: **Claude** (online, web search, sharpest), then an

@@ -25,7 +25,18 @@ import com.rj.app.music.MusicHub
 import com.rj.app.music.sameSong
 import com.rj.app.voice.Ears
 import com.rj.app.voice.VoiceDesk
+import com.rj.app.context.DrivingSensors
+import com.rj.app.data.QuizCache
+import com.rj.app.data.SeenPrefs
+import com.rj.app.voice.KokoroVoice
+import com.rj.core.Bulletins
 import com.rj.core.Cached
+import com.rj.core.DeepDive
+import com.rj.core.KnowledgeClient
+import com.rj.core.NewsBulletin
+import com.rj.core.OpenAiCompatLlm
+import com.rj.core.RotatingLlm
+import com.rj.app.data.VoiceEngine
 import com.rj.core.CalendarEvent
 import com.rj.core.ClaudeBrain
 import com.rj.core.Command
@@ -125,8 +136,17 @@ class ShowEngine(private val app: Context) {
     val localAi = LocalAi(app)
     private val voices = VoiceDesk(app)
     private val ears = Ears(app)
-    private val planner = ShowPlanner()
-    private val offline by lazy { OfflineBrain() }
+    private var planner = ShowPlanner()
+    private val seen = SeenPrefs(app)
+    private val quizCache = QuizCache(app)
+    private val knowledge = KnowledgeClient()
+    private val drivingSensors = DrivingSensors(app)
+    private val offline by lazy { OfflineBrain(seen = seen, extraQuiz = { quizCache.all() }) }
+    /** Free cloud AI (Groq, Gemini, OpenRouter...), rotating when one runs out. */
+    private var free: RjBrain? = null
+    private var freeLabel: String? = null
+    @Volatile private var bulletins: Bulletins? = null
+    @Volatile private var bulletinsAt = 0L
     private val weatherClient = WeatherClient()
     private val newsClient = NewsClient()
     private val connectivity = app.getSystemService(ConnectivityManager::class.java)
@@ -199,6 +219,7 @@ class ShowEngine(private val app: Context) {
                 sensorsJob?.cancel()
                 withContext(NonCancellable + Dispatchers.Main) { drive.stop() }
                 withContext(NonCancellable + Dispatchers.IO) { obd.close(); localAi.release() }
+                withContext(NonCancellable + Dispatchers.Main) { drivingSensors.stop(); drive.onFix = null }
                 if (!stopping) end()
             }
         }
@@ -227,12 +248,40 @@ class ShowEngine(private val app: Context) {
                     if (recentSongs.isNotEmpty()) add("${recentSongs.size} songs played")
                     if (quizAsked > 0) add("quiz score $quizCorrect out of $quizAsked")
                     healthNow?.stepsToday?.let { add("$it steps so far today") }
+                    drivingSensors.snapshot().let { add("driving smoothness ${it.score} out of 100" +
+                        if (it.harshBrakes + it.harshAccels > 0) " (${it.harshBrakes} sharp stops, ${it.harshAccels} punchy getaways)" else "") }
                 }
                 air(think(Cue(CueType.SIGN_OFF, recap)), allowSong = false)
             }
             withContext(Dispatchers.Main) { music.pause(); music.stopAll() }
             stopping = false
             end()
+        }
+    }
+
+    @Volatile private var kokoroInstalling = false
+    @Volatile private var kokoroError: String? = null
+
+    fun kokoroStatus(): String = when {
+        voices.kokoro.installed -> "Ready"
+        kokoroInstalling -> voices.kokoro.downloadProgress ?: "Downloading…"
+        kokoroError != null -> "Download failed: $kokoroError"
+        else -> "Not downloaded yet"
+    }
+
+    /** Fetch the free natural voice model once (background; safe to call repeatedly). */
+    fun downloadKokoro() {
+        if (kokoroInstalling || voices.kokoro.installed) return
+        kokoroInstalling = true
+        kokoroError = null
+        scope.launch(Dispatchers.IO) {
+            runCatching { voices.kokoro.install() }
+                .onSuccess {
+                    voices.warmUp()
+                    if (_state.value.live) _state.update { it.copy(notice = "Natural voice ready.") }
+                }
+                .onFailure { e -> kokoroError = e.message ?: e.javaClass.simpleName }
+            kokoroInstalling = false
         }
     }
 
@@ -251,7 +300,6 @@ class ShowEngine(private val app: Context) {
         outlookEvents = emptyList(); outlookMail = emptyList()
         showStart = ZonedDateTime.now().minusMinutes(10) // include messages from just before we set off
         vipSeen.clear()
-        planner.reset()
         events.invalidate(); weather.invalidate(); news.invalidate()
         Inbox.enabled = s.announceMessages
         Inbox.vips = s.vipList
@@ -268,6 +316,27 @@ class ShowEngine(private val app: Context) {
         voices.cohostVoiceId = s.cohostVoiceId
         voices.isOnline = ::isOnline
         voices.configure(s.accent.localeTag, s.persona.style.speechRate, s.persona.style.pitch, s.deepVoice)
+        voices.kokoroHost = runCatching { KokoroVoice.valueOf(s.kokoroHost) }.getOrDefault(KokoroVoice.GEORGE)
+        voices.kokoroCohost = runCatching { KokoroVoice.valueOf(s.kokoroCohost) }.getOrDefault(KokoroVoice.EMMA)
+        voices.kokoroSpeed = (s.persona.style.speechRate * if (s.deepVoice) 0.95f else 1f).coerceIn(0.8f, 1.2f)
+        voices.musicPlaying = { music.isPlaying() }
+        voices.resumeMusic = { music.resume() }
+        if (s.voiceEngine == VoiceEngine.KOKORO) {
+            if (voices.kokoro.installed) voices.warmUp()
+            else if (online) {
+                _state.update { it.copy(notice = "Downloading the free natural voice (132 MB, once). Using the phone voice until it's ready.") }
+                downloadKokoro()
+            }
+        }
+        planner = ShowPlanner(
+            headlinesEvery = Duration.ofMinutes(s.headlinesEveryMinutes.coerceIn(10, 120).toLong()),
+            deepDiveEvery = if (s.deepDiveEnabled) Duration.ofMinutes(60) else Duration.ofDays(1),
+            deepDiveFirstAfter = if (s.deepDiveEnabled) Duration.ofMinutes(12) else Duration.ofDays(1),
+        )
+        withContext(Dispatchers.Main) {
+            drivingSensors.start()
+            drive.onFix = { drivingSensors.onLocation(it) }
+        }
 
         music.source = s.musicSource
         music.streaming.app = s.musicApp
@@ -307,6 +376,13 @@ class ShowEngine(private val app: Context) {
         }
         cloud?.startShow(s.persona, s.profile, memory.all(), catalog)
         local?.startShow(s.persona, s.profile, memory.all(), catalog)
+        val freeLlms = s.freeProviders.filter { it.usable }.map { OpenAiCompatLlm(it.provider) }
+        free = if (s.brainMode == BrainMode.OFFLINE || freeLlms.isEmpty()) null
+        else OnDeviceBrain(RotatingLlm(freeLlms), maxBriefingChars = 4_000, maxMaterialChars = 6_000)
+        freeLabel = freeLlms.firstOrNull()?.provider?.name
+        free?.startShow(s.persona, s.profile, memory.all(), catalog)
+        // Stock up fresh quiz questions for offline stretches.
+        if (online) scope.launch(Dispatchers.IO) { runCatching { quizCache.add(knowledge.quizQuestions(30, seen)) } }
         offline.startShow(s.persona, s.profile, memory.all(), catalog)
         stats.startDrive()
 
@@ -390,8 +466,10 @@ class ShowEngine(private val app: Context) {
             val unread = Inbox.snapshot(showStart).size + outlookMail.size
             if (unread > 0) add("💬 $unread new")
             if (outlookEvents.isNotEmpty()) add("📅 Outlook")
+            drivingSensors.snapshot().takeIf { it.topSpeedKph > 5 }?.let { add("🚗 smooth ${it.score}") }
             val brain = when {
                 cloud != null && isOnline() && !(settings.preferOnDevice && local != null) -> "Claude"
+                free != null && isOnline() && !(settings.preferOnDevice && local != null) -> freeLabel
                 local != null -> localLabel
                 else -> "scripted"
             }
@@ -410,13 +488,105 @@ class ShowEngine(private val app: Context) {
     private data class Prepared(val cue: Cue, val segment: Segment)
 
     private suspend fun runCue(cue: Cue) {
-        if (cue.type == CueType.QUIZ) return runQuiz()
-        play(Prepared(cue, think(cue)))
+        when (cue.type) {
+            CueType.QUIZ -> runQuiz()
+            CueType.HEADLINES, CueType.NEWS_BREAK -> runHeadlines()
+            CueType.DEEP_DIVE -> runDeepDive()
+            else -> play(Prepared(cue, think(cue)))
+        }
     }
 
     private suspend fun play(p: Prepared) {
-        if (p.cue.type == CueType.QUIZ) return runQuiz(firstQuestion = p.segment)
-        afterAir(air(p.segment))
+        when (p.cue.type) {
+            CueType.QUIZ -> runQuiz(firstQuestion = p.segment)
+            CueType.HEADLINES, CueType.NEWS_BREAK -> runHeadlines()
+            CueType.DEEP_DIVE -> runDeepDive()
+            else -> afterAir(air(p.segment))
+        }
+    }
+
+    private suspend fun latestBulletins(): Bulletins? = withContext(Dispatchers.IO) {
+        if (bulletins == null || System.currentTimeMillis() - bulletinsAt > 10 * 60_000) {
+            val city = settings.newsCity.ifBlank { drive.lastAddress?.locality ?: profile.homeCity }.ifBlank { null }
+            runCatching { newsClient.bulletins("en", settings.newsCountry, settings.newsNationalLabel, city) }
+                .getOrNull()?.takeIf { !it.isEmpty }?.let { bulletins = it; bulletinsAt = System.currentTimeMillis() }
+        }
+        bulletins
+    }
+
+    /** Lines read one by one (so the driver can skip), with the music bed faded under. */
+    private suspend fun readLines(lines: List<SpokenLine>, label: (Int) -> String?): Boolean {
+        scope.launch { voices.prefetch(lines.take(6)) }
+        music.duck(true)
+        try {
+            lines.forEachIndexed { i, line ->
+                if (i % 5 == 0) scope.launch { voices.prefetch(lines.drop(i + 1).take(6)) }
+                label(i)?.let { l -> _state.update { it.copy(quiz = l) } }
+                when (actions.tryReceive().getOrNull()) {
+                    Action.Skip -> return false
+                    Action.Talk -> { music.duck(false); conversation(); music.duck(true) }
+                    else -> Unit
+                }
+                say(line.text, line.speaker)
+            }
+        } finally {
+            music.duck(false)
+        }
+        return true
+    }
+
+    /** World, national (India) and local top-10 headlines, read exactly as published. */
+    private suspend fun runHeadlines() {
+        _state.update { it.copy(status = OnAir.THINKING) }
+        val b = latestBulletins()
+        if (b == null) return runCue(Cue(CueType.FACT))
+        val hm = java.time.format.DateTimeFormatter.ofPattern("h:mm")
+        val time = ZonedDateTime.now().format(hm)
+        val script = listOf(SpokenLine(Speaker.HOST, "It's $time. Time for the headlines.")) + NewsBulletin.script(b) +
+            SpokenLine(Speaker.HOST, "And that's the news. More music now.")
+        b.all().forEach { seen.mark("headline:" + NewsBulletin.clean(it.title).lowercase().take(80)) }
+        readLines(script) { "News · ${it * 100 / script.size}%" }
+        _state.update { it.copy(quiz = null) }
+        air(think(Cue(CueType.LINK, listOf("the news bulletin just finished"))))
+    }
+
+    /** A ~10-minute, two-voice deep dive on a headline never covered before, generated part by part. */
+    private suspend fun runDeepDive() {
+        _state.update { it.copy(status = OnAir.THINKING, quiz = "Deep dive · researching") }
+        val b = latestBulletins()
+        val topic = b?.let { DeepDive.pickTopic(it.national + it.world + it.local, seen) }
+            ?: return runCue(Cue(CueType.FACT))
+        seen.mark(DeepDive.seenKey(topic))
+        val query = NewsBulletin.clean(topic.title).trimEnd('.').split(' ').take(10).joinToString(" ")
+        val material = withContext(Dispatchers.IO) {
+            buildString {
+                appendLine("HEADLINE: ${NewsBulletin.clean(topic.title)} (${topic.source ?: "news"})")
+                topic.summary?.let { appendLine("SUMMARY: $it") }
+                runCatching { newsClient.coverage("en", settings.newsCountry, query) }.getOrNull().orEmpty().forEach { c ->
+                    appendLine("- ${NewsBulletin.clean(c.title)} [${c.source ?: ""}]${c.summary?.let { " $it" }?.take(300) ?: ""}")
+                }
+                runCatching { knowledge.background(query) }.getOrNull()?.let { appendLine("BACKGROUND (Wikipedia):\n$it") }
+            }
+        }
+        val said = mutableListOf<String>()
+        fun summarise(seg: Segment) = (listOf(seg.speech) + seg.lines.map { it.text })
+            .filter { it.isNotBlank() }.joinToString(" ") { it.substringBefore(". ").take(120) }
+        var next = scope.async(Dispatchers.IO) { think(DeepDive.cue(topic, material, 0, emptyList()), updateStatus = false) }
+        for (part in DeepDive.PARTS.indices) {
+            _state.update { it.copy(quiz = "Deep dive · part ${part + 1}/${DeepDive.PARTS.size}") }
+            val seg = next.await()
+            said += summarise(seg)
+            // Write the next part while this one plays.
+            if (part + 1 < DeepDive.PARTS.size) {
+                val soFar = said.toList()
+                next = scope.async(Dispatchers.IO) { think(DeepDive.cue(topic, material, part + 1, soFar), updateStatus = false) }
+            }
+            val lines = listOfNotNull(seg.speech.takeIf { it.isNotBlank() }?.let { SpokenLine(Speaker.HOST, it) }) + seg.lines
+            if (!readLines(lines) { null }) { next.cancel(); break }
+            if (part == DeepDive.PARTS.lastIndex && seg.listen) conversation()
+        }
+        _state.update { it.copy(quiz = null) }
+        air(think(Cue(CueType.LINK, listOf("a deep dive just finished"))))
     }
 
     /** Follow-ups once a segment has played: an offer to act, or a question to listen for. */
@@ -430,6 +600,30 @@ class ShowEngine(private val app: Context) {
         planner.markRun(type, ZonedDateTime.now())
         runCue(Cue(type, listOf("the driver asked for this")))
     }
+
+    /** Give trivia, facts and quizzes fresh, real material and the list of what's already been covered. */
+    private fun enrich(cue: Cue, online: Boolean): Cue = when (cue.type) {
+        CueType.TRIVIA -> {
+            val loc = drive.lastLocation
+            val item = if (online && loc != null) runCatching { knowledge.nearbyTrivia(loc.latitude, loc.longitude, seen) }.getOrNull() else null
+            item?.let { seen.mark(it.key) }
+            cue.copy(
+                material = item?.let { "${it.title}: ${it.text}" },
+                notes = cue.notes + covered("trivia:", "Already covered on earlier drives (don't repeat)"),
+            )
+        }
+        CueType.FACT -> {
+            val item = if (online) runCatching { knowledge.onThisDay(java.time.LocalDate.now(), seen) }.getOrNull() else null
+            item?.let { seen.mark(it.key) }
+            cue.copy(material = item?.text, notes = cue.notes + covered("trivia:", "Already covered (don't repeat)"))
+        }
+        CueType.QUIZ -> cue.copy(notes = cue.notes + covered("quiz:", "Questions already asked (don't repeat)"))
+        else -> cue
+    }
+
+    private fun covered(prefix: String, label: String): List<String> =
+        seen.recent(prefix, 25).map { it.substringAfter(':').substringAfter(':') }.takeIf { it.isNotEmpty() }
+            ?.let { listOf("$label: " + it.joinToString("; ").take(900)) }.orEmpty()
 
     /**
      * Wait while music plays. Returns when the driver taps something, or the current song ends.
@@ -468,8 +662,11 @@ class ShowEngine(private val app: Context) {
             if ((nearEnd || urgent) && prefetch == null) {
                 val cue = planner.next(context())
                 prefetch = scope.async {
-                    val seg = if (cue.type == CueType.QUIZ) think(cue.copy(notes = quizNotes(1, 0, 0)), updateStatus = false)
-                    else think(cue, updateStatus = false)
+                    val seg = when (cue.type) {
+                        CueType.HEADLINES, CueType.DEEP_DIVE, CueType.NEWS_BREAK -> { latestBulletins(); Segment("") }
+                        CueType.QUIZ -> think(cue.copy(notes = quizNotes(1, 0, 0)), updateStatus = false)
+                        else -> think(cue, updateStatus = false)
+                    }
                     voices.prefetch(seg.spokenParts() + listOfNotNull(seg.introTag).map { SpokenLine(Speaker.HOST, it) })
                     Prepared(cue, seg)
                 }
@@ -618,6 +815,7 @@ class ShowEngine(private val app: Context) {
             else think(Cue(CueType.QUIZ, quizNotes(n, score, asked)))
             val q = seg.quiz
             if (q == null) { air(seg, allowSong = false); break }
+            seen.mark(KnowledgeClient.quizKey(q))
             // Pre-render the reactions while the question is being asked.
             scope.launch { voices.prefetch(listOfNotNull(q.rightLine, q.wrongLine, q.fact).map { SpokenLine(Speaker.HOST, it) }) }
             say(seg.speech, duck = false)
@@ -668,6 +866,7 @@ class ShowEngine(private val app: Context) {
         if (updateStatus) _state.update { it.copy(status = OnAir.THINKING) }
         return withContext(Dispatchers.IO) {
             val ctx = context()
+            @Suppress("NAME_SHADOWING") val cue = enrich(cue, ctx.online)
             fun usable(s: Segment?) = s?.takeIf { it.speech.isNotBlank() || it.song != null || it.quiz != null || it.lines.isNotEmpty() }
             // 1. Claude, when online (unless the driver prefers fully on-device shows).
             val claude = cloud?.takeIf { ctx.online && !(settings.preferOnDevice && local != null) }
@@ -679,13 +878,19 @@ class ShowEngine(private val app: Context) {
                 }
                 usable(r.getOrNull())?.let { return@withContext it }
             }
-            // 2. The on-device model. Small models slip sometimes; unusable replies fall through.
+            // 2. Free cloud AI (rotating between providers as each one's free quota runs out).
+            free?.takeIf { ctx.online && !(settings.preferOnDevice && local != null) }?.let { brain ->
+                val r = runCatching { brain.next(cue, ctx) }
+                r.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                usable(r.getOrNull())?.let { return@withContext it }
+            }
+            // 3. The on-device model. Small models slip sometimes; unusable replies fall through.
             local?.let { brain ->
                 val r = runCatching { brain.next(cue, ctx) }
                 r.exceptionOrNull()?.let { if (it is CancellationException) throw it }
                 usable(r.getOrNull())?.let { return@withContext it }
             }
-            // 3. The scripted host never fails.
+            // 4. The scripted host never fails.
             offline.next(cue, ctx)
         }
     }
@@ -788,6 +993,7 @@ class ShowEngine(private val app: Context) {
             traffic = trafficNow,
             destinationWeather = destWeather,
             usualTripMinutes = stats.usualTripMinutes(d.destination),
+            driving = drivingSensors.snapshot().takeIf { it.topSpeedKph > 5 },
         )
     }
 
