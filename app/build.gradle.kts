@@ -1,3 +1,6 @@
+import java.net.URI
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -20,13 +23,13 @@ val nativeAars = listOf(
     ),
 )
 val libsDir = file("libs").apply { mkdirs() }
-fun sha256(f: File): String = java.security.MessageDigest.getInstance("SHA-256")
+fun sha256(f: File): String = MessageDigest.getInstance("SHA-256")
     .digest(f.readBytes()).joinToString("") { "%02x".format(it) }
 nativeAars.forEach { (name, url, hash) ->
     val f = File(libsDir, name)
     if (!f.exists() || sha256(f) != hash) {
         logger.lifecycle("Downloading $name")
-        java.net.URI(url).toURL().openStream().use { input -> f.outputStream().use { input.copyTo(it) } }
+        URI(url).toURL().openStream().use { input -> f.outputStream().use { input.copyTo(it) } }
         check(sha256(f) == hash) { "Checksum mismatch for $name" }
     }
 }
