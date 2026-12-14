@@ -18,6 +18,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice as TtsVoice
 import com.rj.app.data.VoiceEngine
 import com.rj.core.Speaker
+import com.rj.core.SpeechText
 import com.rj.core.SpokenLine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -145,7 +146,8 @@ class VoiceDesk(context: Context) {
     }
 
     /** Render upcoming lines in the background so they play instantly when it's their turn. */
-    suspend fun prefetch(parts: List<SpokenLine>) {
+    suspend fun prefetch(rawParts: List<SpokenLine>) {
+        val parts = rawParts.map { it.copy(text = SpeechText.normalize(it.text)) }
         when {
             useKokoro -> withContext(Dispatchers.IO) { parts.forEach { runCatching { renderKokoro(it.text, it.speaker) } } }
             useCloud -> withContext(Dispatchers.IO) {
@@ -161,7 +163,9 @@ class VoiceDesk(context: Context) {
      * Speak and suspend until finished.
      * @param duck true = lower the music underneath; false = pause the music for the duration.
      */
-    suspend fun say(text: String, speaker: Speaker = Speaker.HOST, duck: Boolean = false) {
+    suspend fun say(rawText: String, speaker: Speaker = Speaker.HOST, duck: Boolean = false) {
+        // Spell out symbols and abbreviations so no engine skips them (°C, %, km/h, ₹...).
+        val text = SpeechText.normalize(rawText)
         if (text.isBlank()) return
         // 1. Get the audio ready first (this can take a few seconds for the natural voice)...
         val ready = prepare(text, speaker)

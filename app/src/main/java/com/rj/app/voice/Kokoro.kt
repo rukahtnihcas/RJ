@@ -10,6 +10,7 @@ import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
+import com.rj.core.SpeechText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -117,24 +118,43 @@ class KokoroEngine(private val context: Context) {
     fun warmUp() { load() }
 
     /**
-     * Render text to 24 kHz float PCM. Blocking; one at a time. Uses the model's dictionary first; if that
-     * yields silence, tries the phonemizer; if both fail, throws so the caller falls back to another voice
-     * rather than "speaking" in silence.
+     * Render text to 24 kHz float PCM. Blocking; one at a time.
+     *
+     * The text is cut into short pieces (Kokoro silently drops anything past its per-sentence limit), and
+     * each piece goes through the espeak-based phonemizer, which can pronounce any word: names, places,
+     * numbers. The model's own dictionary is only a backup, because it skips words it doesn't contain.
+     * A piece that still comes out silent throws, so the caller uses another voice instead of a gap.
      */
     @Synchronized
     fun synthesize(text: String, voice: KokoroVoice, speed: Float): Pcm {
         val engine = load()
-        val viaLexicon = runCatching {
-            engine.generateWithConfig(text, GenerationConfig(sid = voice.sid, speed = speed)).let { Pcm(it.samples, it.sampleRate) }
-        }.getOrNull()
-        if (viaLexicon != null && audible(viaLexicon, text)) return viaLexicon
+        val pieces = SpeechText.chunks(text, max = 180).ifEmpty { listOf(text) }
+        val rendered = pieces.map { renderPiece(engine, it, voice, speed) }
+        val rate = rendered.first().sampleRate
+        val gap = FloatArray((rate * 0.12).toInt()) // a short breath between pieces
+        val total = rendered.sumOf { it.samples.size } + gap.size * (rendered.size - 1)
+        val out = FloatArray(total)
+        var pos = 0
+        rendered.forEachIndexed { i, pcm ->
+            if (i > 0) pos += gap.size
+            pcm.samples.copyInto(out, pos)
+            pos += pcm.samples.size
+        }
+        return Pcm(out, rate)
+    }
+
+    private fun renderPiece(engine: OfflineTts, piece: String, voice: KokoroVoice, speed: Float): Pcm {
         val viaPhonemizer = runCatching {
-            val phonemes = piperPhonemizeText(text, voice.espeakVoice) ?: error("Couldn't phonemize the text")
+            val phonemes = piperPhonemizeText(piece, voice.espeakVoice) ?: error("Couldn't phonemize the text")
             val sentences = try { Array(phonemes.numSentences) { phonemes.getPhonemes(it) } } finally { phonemes.close() }
-            engine.generateWithConfig(text, GenerationConfig(sid = voice.sid, speed = speed, phonemeCodepoints = sentences))
+            engine.generateWithConfig(piece, GenerationConfig(sid = voice.sid, speed = speed, phonemeCodepoints = sentences))
                 .let { Pcm(it.samples, it.sampleRate) }
         }.getOrNull()
-        if (viaPhonemizer != null && audible(viaPhonemizer, text)) return viaPhonemizer
+        if (viaPhonemizer != null && audible(viaPhonemizer, piece)) return viaPhonemizer
+        val viaLexicon = runCatching {
+            engine.generateWithConfig(piece, GenerationConfig(sid = voice.sid, speed = speed)).let { Pcm(it.samples, it.sampleRate) }
+        }.getOrNull()
+        if (viaLexicon != null && audible(viaLexicon, piece)) return viaLexicon
         error("The natural voice produced no sound for this line")
     }
 

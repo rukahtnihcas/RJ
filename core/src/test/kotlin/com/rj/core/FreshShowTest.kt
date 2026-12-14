@@ -173,3 +173,23 @@ class FreeLlmTest {
 }
 
 @Suppress("unused") private val keepDuration = Duration.ZERO
+
+class SpeechTextTest {
+    @Test fun spellsOutSymbolsSoNothingIsSkipped() {
+        assertEquals("It's 24 degrees, 40 percent chance of rain, doing 60 kilometres an hour.",
+            SpeechText.normalize("It's 24°C, 40% chance of rain, doing 60 km/h."))
+        assertEquals("Prices up 5 crore rupees and 1440 jobs and 3 dollars.",
+            SpeechText.normalize("Prices up ₹5 crore & 1,440 jobs & \$3."))
+        assertEquals("India versus England, for example today.", SpeechText.normalize("India vs England, e.g. today."))
+        assertEquals("Great day", SpeechText.normalize("**Great** day 🚗"))
+    }
+
+    @Test fun chunksLongTextWithoutLosingWords() {
+        val long = (1..60).joinToString(" ") { "word$it" } + ". Short one. " + (1..8).joinToString(", ") { "clause number $it here" } + "."
+        val parts = SpeechText.chunks(long, max = 80)
+        assertTrue(parts.all { it.length <= 80 }, parts.toString())
+        val words = { s: String -> s.split(Regex("\\s+")).filter { it.isNotBlank() } }
+        assertEquals(words(long), parts.flatMap(words))
+        assertEquals(listOf("Hi there.", "How are you?"), SpeechText.chunks("Hi there. How are you?"))
+    }
+}
