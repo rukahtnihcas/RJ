@@ -77,6 +77,8 @@ class VoiceDesk(context: Context) {
     /** Is the music app playing? / start it again. Used to keep the music bed going under speech. */
     var musicPlaying: () -> Boolean = { false }
     var resumeMusic: () -> Unit = {}
+    /** Lower/restore the app's own music player (phone library), only while a line is actually playing. */
+    var duckLocalMusic: (Boolean) -> Unit = {}
 
     // Pre-rendered Kokoro audio, so lines start instantly.
     private val kokoroCache = object : LinkedHashMap<String, KokoroEngine.Pcm>(32, 0.75f, true) {
@@ -100,12 +102,18 @@ class VoiceDesk(context: Context) {
 
     private fun kokoroVoice(s: Speaker) = if (s == Speaker.COHOST) kokoroCohost else kokoroHost
 
+    private val renderLock = Any()
+
+    /** One render at a time; if a line is already being pre-rendered, wait for that instead of doing it twice. */
     private fun renderKokoro(text: String, speaker: Speaker): KokoroEngine.Pcm {
         val key = "${kokoroVoice(speaker).name}|$kokoroSpeed|$text"
         synchronized(kokoroCache) { kokoroCache[key]?.let { return it } }
-        val pcm = kokoro.synthesize(text, kokoroVoice(speaker), kokoroSpeed)
-        synchronized(kokoroCache) { kokoroCache[key] = pcm }
-        return pcm
+        synchronized(renderLock) {
+            synchronized(kokoroCache) { kokoroCache[key]?.let { return it } }
+            val pcm = kokoro.synthesize(text, kokoroVoice(speaker), kokoroSpeed)
+            synchronized(kokoroCache) { kokoroCache[key] = pcm }
+            return pcm
+        }
     }
 
     /**
@@ -124,6 +132,9 @@ class VoiceDesk(context: Context) {
     }
 
     private companion object {
+        /** Keep the music faded this long after a line, so back-to-back lines don't make it pump. */
+        const val FOCUS_HOLD_MS = 700L
+
         /** Google TTS speaker codes of male voices per country, deepest-sounding first. */
         val MALE_VOICES = mapOf(
             "GB" to listOf("rjs", "gbd", "gbb"),
@@ -152,56 +163,107 @@ class VoiceDesk(context: Context) {
      */
     suspend fun say(text: String, speaker: Speaker = Speaker.HOST, duck: Boolean = false) {
         if (text.isBlank()) return
-        val focus = AudioFocusRequest.Builder(
-            if (duck) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK else AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
-        ).setAudioAttributes(speechAttributes).build()
-        val wasPlaying = duck && musicPlaying()
-        audio.requestAudioFocus(focus)
+        // 1. Get the audio ready first (this can take a few seconds for the natural voice)...
+        val ready = prepare(text, speaker)
+        // 2. ...and only then fade the music, so the fade lands exactly as the voice starts.
+        acquireFocus(duck)
         try {
-            coroutineScope {
-                // A few music apps pause instead of fading down: if that happens, start them again so the
-                // bed keeps playing under the voice. Runs alongside the speech, not before it.
-                val watcher = if (wasPlaying) launch {
-                    delay(800)
-                    if (!musicPlaying()) resumeMusic()
-                } else null
-                speakWithBestVoice(text, speaker)
-                watcher?.cancel()
+            when (ready) {
+                is Ready.Pcm -> KokoroEngine.play(ready.pcm, speechAttributes)
+                is Ready.File -> cloud.play(ready.file)
+                Ready.Device -> device.speak(text, speaker)
             }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            // Playback failed: say it with the phone voice rather than leave a silent gap.
+            lastError = "Voice playback problem (${e.message}), using the phone's voice."
+            device.speak(text, speaker)
+            lastVoiceUsed = "Phone voice"
         } finally {
-            audio.abandonAudioFocusRequest(focus)
+            // 3. Hold the fade for a moment in case the next line follows straight on (no "pumping").
+            scheduleRelease()
         }
     }
 
-    private suspend fun speakWithBestVoice(text: String, speaker: Speaker) {
+    private sealed interface Ready {
+        class Pcm(val pcm: KokoroEngine.Pcm) : Ready
+        class File(val file: java.io.File) : Ready
+        data object Device : Ready
+    }
+
+    /** Render with the best available voice, falling back to the next one on any problem. */
+    private suspend fun prepare(text: String, speaker: Speaker): Ready {
         if (useKokoro) {
-            val ok = runCatching {
+            val pcm = runCatching {
                 val job = renderScope.async { renderKokoro(text, speaker) }
-                val pcm = withTimeoutOrNull(20_000) { job.await() } ?: error("too slow on this phone")
-                KokoroEngine.play(pcm, speechAttributes)
+                withTimeoutOrNull(20_000) { job.await() } ?: error("too slow on this phone")
             }.onFailure { e ->
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 lastError = "Natural voice problem (${e.message}), using the phone's voice."
-            }.isSuccess
-            if (ok) { lastError = null; lastVoiceUsed = "Natural voice (Kokoro, ${kokoroVoice(speaker).label})"; return }
+            }.getOrNull()
+            if (pcm != null) {
+                lastError = null
+                lastVoiceUsed = "Natural voice (Kokoro, ${kokoroVoice(speaker).label})"
+                return Ready.Pcm(pcm)
+            }
         }
         if (useCloud) {
-            val ok = runCatching {
-                val file = withContext(Dispatchers.IO) { cloud.render(text, voiceFor(speaker), elevenLabsKey) }
-                cloud.play(file)
-            }.onFailure { e ->
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                lastError = "ElevenLabs unavailable (${e.message}), using another voice."
-            }.isSuccess
-            if (ok) { lastError = null; lastVoiceUsed = "ElevenLabs"; return }
+            val file = runCatching { withContext(Dispatchers.IO) { cloud.render(text, voiceFor(speaker), elevenLabsKey) } }
+                .onFailure { e ->
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    lastError = "ElevenLabs unavailable (${e.message}), using another voice."
+                }.getOrNull()
+            if (file != null) { lastError = null; lastVoiceUsed = "ElevenLabs"; return Ready.File(file) }
         }
-        device.speak(text, speaker)
         lastVoiceUsed = "Phone voice"
+        return Ready.Device
+    }
+
+    // --- Audio focus, held across back-to-back lines -------------------------------------------
+
+    private val focusLock = Any()
+    private var focusHeld: AudioFocusRequest? = null
+    private var focusDucks = true
+    private var releaseJob: kotlinx.coroutines.Job? = null
+
+    private fun acquireFocus(duck: Boolean) = synchronized(focusLock) {
+        releaseJob?.cancel()
+        releaseJob = null
+        if (focusHeld != null && focusDucks == duck) return@synchronized
+        focusHeld?.let { audio.abandonAudioFocusRequest(it) }
+        val wasPlaying = duck && musicPlaying()
+        val focus = AudioFocusRequest.Builder(
+            if (duck) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK else AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+        ).setAudioAttributes(speechAttributes).build()
+        audio.requestAudioFocus(focus)
+        focusHeld = focus
+        focusDucks = duck
+        if (duck) duckLocalMusic(true)
+        // A few music apps pause instead of fading down: if that happens, start them again so the
+        // bed keeps playing under the voice.
+        if (wasPlaying) renderScope.launch {
+            delay(800)
+            if (!musicPlaying()) resumeMusic()
+        }
+    }
+
+    private fun scheduleRelease() = synchronized(focusLock) {
+        releaseJob?.cancel()
+        releaseJob = renderScope.launch {
+            delay(FOCUS_HOLD_MS)
+            releaseFocus()
+        }
+    }
+
+    private fun releaseFocus() = synchronized(focusLock) {
+        focusHeld?.let { audio.abandonAudioFocusRequest(it) }
+        focusHeld = null
+        duckLocalMusic(false)
     }
 
     private fun voiceFor(s: Speaker) = if (s == Speaker.COHOST) cohostVoiceId else hostVoiceId
 
-    fun stop() { device.stop(); cloud.stop() }
+    fun stop() { device.stop(); cloud.stop(); releaseFocus() }
 }
 
 /** On-device TTS, tuned to sound as natural as the phone allows. */

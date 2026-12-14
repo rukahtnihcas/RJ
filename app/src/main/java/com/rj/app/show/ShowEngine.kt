@@ -271,6 +271,7 @@ class ShowEngine(private val app: Context) {
         voices.kokoroSpeed = (s.persona.style.speechRate * if (s.deepVoice) 0.95f else 1f).coerceIn(0.8f, 1.2f)
         voices.musicPlaying = { music.isPlaying() }
         voices.resumeMusic = { music.resume() }
+        voices.duckLocalMusic = { on -> music.duck(on) }
         com.rj.app.voice.speechAttributes = when (s.voiceChannel) {
             com.rj.app.data.VoiceChannel.NAVIGATION -> com.rj.app.voice.navigationAttributes
             com.rj.app.data.VoiceChannel.MEDIA -> com.rj.app.voice.mediaAttributes
@@ -539,23 +540,21 @@ class ShowEngine(private val app: Context) {
         bulletins
     }
 
-    /** Lines read one by one (so the driver can skip), with the music bed faded under. */
+    /**
+     * Lines read one by one (so the driver can skip). The music fades under each line as it plays
+     * (handled by the voice desk, so it never fades early while a line is still being prepared).
+     */
     private suspend fun readLines(lines: List<SpokenLine>, label: (Int) -> String?): Boolean {
         scope.launch { voices.prefetch(lines.take(6)) }
-        music.duck(true)
-        try {
-            lines.forEachIndexed { i, line ->
-                if (i % 5 == 0) scope.launch { voices.prefetch(lines.drop(i + 1).take(6)) }
-                label(i)?.let { l -> _state.update { it.copy(quiz = l) } }
-                when (actions.tryReceive().getOrNull()) {
-                    Action.Skip -> return false
-                    Action.Talk -> { music.duck(false); conversation(); music.duck(true) }
-                    else -> Unit
-                }
-                say(line.text, line.speaker)
+        lines.forEachIndexed { i, line ->
+            if (i % 5 == 0) scope.launch { voices.prefetch(lines.drop(i + 1).take(6)) }
+            label(i)?.let { l -> _state.update { it.copy(quiz = l) } }
+            when (actions.tryReceive().getOrNull()) {
+                Action.Skip -> return false
+                Action.Talk -> conversation()
+                else -> Unit
             }
-        } finally {
-            music.duck(false)
+            say(line.text, line.speaker)
         }
         return true
     }
@@ -932,7 +931,8 @@ class ShowEngine(private val app: Context) {
         val song = seg.song?.takeIf { allowSong }
         // Render the whole segment's audio up front (in parallel with the first line playing).
         val parts = seg.spokenParts()
-        if (parts.size > 1) scope.launch { voices.prefetch(parts.drop(1)) }
+        // Start rendering every line now, while the song is being started, so the voice follows quickly.
+        if (parts.isNotEmpty()) scope.launch { voices.prefetch(parts) }
 
         var intro: String? = null
         if (song != null) {
@@ -952,15 +952,10 @@ class ShowEngine(private val app: Context) {
             }
         }
 
-        // Talk over the music bed: faded, not stopped.
-        music.duck(true)
-        try {
-            say(seg.speech)
-            seg.lines.forEach { say(it.text, it.speaker) }
-            intro?.let { say(it) }
-        } finally {
-            music.duck(false)
-        }
+        // Talk over the music bed: faded (as each line actually starts), not stopped.
+        say(seg.speech)
+        seg.lines.forEach { say(it.text, it.speaker) }
+        intro?.let { say(it) }
 
         seg.quiz?.let { q ->
             // A one-off question (e.g. Claude asked one in a reply).
